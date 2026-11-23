@@ -556,6 +556,10 @@ jobs:
     if: >
       inputs.platform == 'ios' || inputs.platform == 'both'
     runs-on: macos-latest
+    # contents: write is for the failure-log publisher below, which commits the
+    # captured output to a diagnostics branch.
+    permissions:
+      contents: write
     defaults:
       run:
         shell: bash
@@ -567,6 +571,102 @@ jobs:
         uses: shorebirdtech/setup-shorebird@v1
         with:
           cache: true
+      # release-android creates this and release-ios did not, which is why
+      # `flutter build ipa` could not start: pubspec declares `.env` under
+      # `flutter: assets:` and .env is NOT committed, so the build stops at
+      #
+      #     No file or variants found for asset: .env
+      #
+      # long before signing is reached. Same step, verbatim, so the two
+      # platforms cannot drift into building from different configuration.
+      - name: Create .env (declared as a Flutter asset)
+        env:
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+          GOOGLE_MAPS_WEB_KEY: ${{ secrets.GOOGLE_MAPS_WEB_KEY }}
+          APP_BASE_URL: ${{ secrets.APP_BASE_URL }}
+        run: |
+          set -euo pipefail
+
+          if ! grep -qE '^[[:space:]]*-[[:space:]]*\.env[[:space:]]*$' pubspec.yaml; then
+            echo "pubspec does not declare .env as an asset; nothing to do."
+            exit 0
+          fi
+
+          if [ -f .env ]; then
+            echo ".env already present in the checkout; leaving it alone."
+            exit 0
+          fi
+
+          BASE="${APP_BASE_URL:-}"
+          SOURCE="the APP_BASE_URL secret"
+          if [ -z "${BASE}" ] && [ -f .env.example ]; then
+            BASE="$(grep -oE '^[[:space:]]*BASE_URL[[:space:]]*=[[:space:]]*[^[:space:]]+' .env.example \
+                    | head -1 | sed -E 's/.*=[[:space:]]*//')"
+            SOURCE=".env.example"
+          fi
+          if [ -z "${BASE}" ]; then
+            # ci.yml writes this inside a printf, as
+            #   printf 'BASE_URL=https://host\n' > .env
+            # so the character class must EXCLUDE the backslash. A looser match
+            # swallows the trailing \n and ships a BASE_URL ending in a literal
+            # backslash-n, which normalizeApiBaseUrl then turns into
+            # https://host\n/api/ - a green build that cannot reach the API.
+            BASE="$(grep -oE "BASE_URL=https://[A-Za-z0-9._~:/?#@%+-]+" .github/workflows/ci.yml \
+                    | head -1 | sed 's/^BASE_URL=//')"
+            SOURCE="ci.yml"
+          fi
+          if [ -z "${BASE}" ]; then
+            echo "::error::No BASE_URL available. Set the APP_BASE_URL secret, or add BASE_URL to .env.example."
+            exit 1
+          fi
+          if ! printf '%s' "${BASE}" | grep -qE '^https://[A-Za-z0-9._~:/?#@%+-]+$'; then
+            echo "::error::BASE_URL from ${SOURCE} does not look like a clean https url: ${BASE}"
+            exit 1
+          fi
+          echo "BASE_URL from ${SOURCE}: ${BASE}"
+
+          if [ -f .env.example ]; then
+            cp .env.example .env
+          else
+            : > .env
+          fi
+
+          BASE_URL_VALUE="${BASE}" python3 - <<'PY'
+          import os, re, pathlib
+
+          path = pathlib.Path(".env")
+          wanted = {
+              "GOOGLE_MAPS_API_KEY": os.environ.get("GOOGLE_MAPS_API_KEY", ""),
+              "GOOGLE_MAPS_WEB_KEY": os.environ.get("GOOGLE_MAPS_WEB_KEY", ""),
+              "BASE_URL": os.environ["BASE_URL_VALUE"],
+          }
+
+          lines = path.read_text().splitlines() if path.exists() else []
+          seen = set()
+          out = []
+          for line in lines:
+              m = re.match(r"^\s*([A-Z0-9_]+)\s*=", line)
+              if m and m.group(1) in wanted:
+                  key = m.group(1)
+                  out.append(f"{key}={wanted[key]}")
+                  seen.add(key)
+              else:
+                  out.append(line)
+          for key, value in wanted.items():
+              if key not in seen:
+                  out.append(f"{key}={value}")
+          path.write_text("\n".join(out) + "\n")
+          PY
+
+          # A placeholder here is not harmless: .env is bundled into the app and
+          # read ahead of local.properties, so it would ship as a real value.
+          if grep -nE 'your_[a-z_]*_here|REPLACE_ME|changeme|CHANGEME' .env; then
+            echo "::error::.env still contains a placeholder (shown above). It is bundled into the app, so that value would ship."
+            exit 1
+          fi
+
+          echo "--- .env (values hidden) ---"
+          sed -E 's/=.*/=<set>/' .env | grep -vE '^\s*(#|$)' || true
 
       # shorebird-release declares flutter-version as REQUIRED and forwards it
       # unconditionally - `shorebird release <platform> --flutter-version "$V"`
@@ -583,40 +683,6 @@ jobs:
       # from it. Shorebird only offers Flutter versions it has built its engine
       # for, so if it does not have this one, the list printed here says what it
       # does have.
-      # The release build died here once:
-      #
-      #   Execution failed for JetifyTransform: ...arm64_v8a_release-1.0.0-...jar
-      #     > Java heap space
-      #
-      # android/gradle.properties allots -Xmx2G (rider) / -Xmx3072m (customer),
-      # both tuned on developer machines - their own comments say so - while
-      # these are PRIVATE repositories, so ubuntu-latest is a 2-core / 7 GB
-      # runner and both apps still set android.enableJetifier=true. Jetifier
-      # rewriting the Flutter engine jars is what runs out of heap.
-      #
-      # Appended in CI only, never committed, so developers keep the values
-      # their comments were written for. Later keys win in a properties file.
-      #
-      # parallel and workers are pinned down too: two concurrent Jetify
-      # transforms on a 2-core runner is how the heap gets exhausted, and the
-      # customer app ships parallel=true with workers.max=2.
-      - name: Give Gradle enough heap for this runner
-        run: |
-          set -euo pipefail
-          echo "--- before ---"
-          grep -E '^org\.gradle\.(jvmargs|parallel|workers)' android/gradle.properties || echo "(none set)"
-          cat >> android/gradle.properties <<'PROPS'
-
-          # --- appended by CI; not committed ---
-          org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8
-          org.gradle.parallel=false
-          org.gradle.workers.max=1
-          org.gradle.daemon=false
-          PROPS
-          sed -i 's/^          //' android/gradle.properties
-          echo "--- after (last key wins) ---"
-          tail -6 android/gradle.properties
-
       - name: Which Flutter version to build with
         id: flutter
         run: |
@@ -635,9 +701,124 @@ jobs:
           shorebird flutter versions list || true
           echo "flutter_version=${V}" >> "$GITHUB_OUTPUT"
 
+      # CAPTURED, NOT RE-RUN.
+      #
+      # The action prints to the job log and nowhere else, and job logs come
+      # from a blob host that a terminal or an agent routinely cannot reach -
+      # so `gh api .../logs` fails and reading a failure meant a browser.
+      #
+      # The first answer to that was a second step that re-ran the command with
+      # --dry-run to capture its output. That is second-guessing: it is a
+      # DIFFERENT invocation, after the first one has already written build
+      # directories and Shorebird state, and across three runs it never
+      # reproduced anything readable. A diagnostic that re-runs the thing it is
+      # explaining is not evidence about the thing it is explaining.
+      #
+      # So the release runs through the CLI directly and tees its own output.
+      # One invocation, captured as it happens, and the reporting step reads a
+      # file rather than guessing.
+      #
+      # `shorebird` is on PATH from setup-shorebird. --flutter-version is
+      # REQUIRED and must not be empty: the action forwarded it unconditionally
+      # and an empty value produces "Flutter  is not available to Shorebird",
+      # where the doubled space IS the missing version.
       - name: Shorebird release iOS
-        uses: shorebirdtech/shorebird-release@v1
-        with:
-          platform: ios
-          flutter-version: ${{ steps.flutter.outputs.flutter_version }}
-          args: ${{ inputs.dry_run == true && '--no-confirm --dry-run' || '--no-confirm' }}
+        id: release
+        run: |
+          set -uo pipefail
+          ARGS="--no-confirm"
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS="${ARGS} --dry-run"
+          fi
+
+          echo "shorebird release ios ${ARGS} --flutter-version ${{ steps.flutter.outputs.flutter_version }}"
+
+          set -o pipefail
+          shorebird release ios ${ARGS} \
+            --flutter-version "${{ steps.flutter.outputs.flutter_version }}" \
+            2>&1 | tee /tmp/ios-release.log
+          STATUS="${PIPESTATUS[0]}"
+
+          echo "shorebird exited ${STATUS}"
+          echo "status=${STATUS}" >> "$GITHUB_OUTPUT"
+          exit "${STATUS}"
+
+      # Reports what the step above captured. Every annotation is TITLE-FREE:
+      # GitHub stops parsing `::error <params>::` at the first `::`, so a title
+      # containing a colon drops the annotation silently - no error, nothing to
+      # notice - and a previous run emitted three and created none. Without a
+      # title there is no parameter list to get wrong.
+      #
+      # It also reports the SIZE of what it captured. An empty capture is a
+      # fact about the diagnostic, not about the build, and the previous
+      # attempts could not tell those two apart.
+      # PUBLISH THE LOG WHERE IT CANNOT SILENTLY FAIL TO ARRIVE.
+      #
+      # Five runs went into trying to read this failure through annotations and
+      # none of them delivered it. The channel kept failing in ways that are
+      # invisible from outside: Shorebird's boilerplate filled the 4096-character
+      # budget, then --verbose noise filled it, then a colon in a title made the
+      # whole `::error title=...::` command invalid so three annotations were
+      # emitted and none created, and then the step started exiting non-zero
+      # before emitting anything with no way to tell whether the capture was
+      # empty or the emitter was broken.
+      #
+      # Every one of those is the same failure mode as the bugs this week: a
+      # mechanism that reports success or nothing at all, where nothing is
+      # indistinguishable from fine.
+      #
+      # So the log is committed to a branch. The contents API is plain JSON,
+      # has no size limit worth worrying about, and - the point - a failed
+      # write is a non-zero exit I can see. One file per run id, so it is
+      # always a create and never needs a blob sha.
+      #
+      # Read it with:
+      #   gh api repos/<owner>/<repo>/contents/ios-release-<run_id>.log \
+      #     --jq '.content' | base64 -d
+      - name: Publish the captured log
+        if: failure() && steps.release.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ci-ios-diagnostics
+        run: |
+          set -uo pipefail
+
+          if [ ! -s /tmp/ios-release.log ]; then
+            echo "::error::The capture is EMPTY (file missing or zero bytes). That is a fact about this capture, not about the build."
+            exit 0
+          fi
+
+          BYTES="$(wc -c < /tmp/ios-release.log | tr -d ' ')"
+          LINES="$(wc -l < /tmp/ios-release.log | tr -d ' ')"
+          echo "captured ${BYTES} bytes / ${LINES} lines"
+
+          # Keep it bounded. The tail is where the failure is; the head is
+          # Shorebird resolving its toolchain.
+          tail -2000 /tmp/ios-release.log > /tmp/ios-tail.log
+
+          # macOS base64 has no -w0; -A is the BSD/openssl way to get one line.
+          B64="$(openssl base64 -A -in /tmp/ios-tail.log)"
+
+          # The branch may not exist yet. Create it from this commit rather
+          # than from the default branch, so the log sits beside the code that
+          # produced it.
+          if ! gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BRANCH}" >/dev/null 2>&1; then
+            echo "creating branch ${BRANCH}"
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/heads/${BRANCH}" \
+              -f sha="${GITHUB_SHA}" || true
+          fi
+
+          PATH_IN_REPO="ios-release-${GITHUB_RUN_ID}.log"
+
+          if gh api --method PUT "repos/${GITHUB_REPOSITORY}/contents/${PATH_IN_REPO}" \
+               -f message="ci: iOS release log for run ${GITHUB_RUN_ID}" \
+               -f branch="${BRANCH}" \
+               -f content="${B64}" >/dev/null; then
+            echo "::error::iOS release failed. Captured ${LINES} lines. Read it: repos/${GITHUB_REPOSITORY}/contents/${PATH_IN_REPO}?ref=${BRANCH}"
+          else
+            echo "::error::iOS release failed and the log could NOT be published. Captured ${LINES} lines; the contents API write was rejected."
+          fi
+
+          # A step that reports a failure must not add one.
+          exit 0
