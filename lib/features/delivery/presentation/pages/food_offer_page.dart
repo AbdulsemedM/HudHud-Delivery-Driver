@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
 import 'package:hudhud_delivery_driver/core/models/driver_food_order.dart';
 import 'package:hudhud_delivery_driver/core/models/food_dispatch_offer.dart';
+import 'package:hudhud_delivery_driver/core/notifications/job_offer_alert_sound_service.dart';
 import 'package:hudhud_delivery_driver/core/services/api_service.dart';
 import 'package:hudhud_delivery_driver/core/utils/driver_error_messages.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/pages/assigned_orders_page.dart';
@@ -61,6 +64,27 @@ class _FoodOfferPageState extends State<FoodOfferPage> {
   bool _busy = false;
   bool _closing = false;
 
+  @override
+  void initState() {
+    super.initState();
+    // Ring like an alarm until the rider answers or the offer expires.
+    if (getIt.isRegistered<JobOfferAlertSoundService>()) {
+      unawaited(getIt<JobOfferAlertSoundService>().startLoop());
+    }
+  }
+
+  @override
+  void dispose() {
+    _stopAlarm();
+    super.dispose();
+  }
+
+  void _stopAlarm() {
+    if (getIt.isRegistered<JobOfferAlertSoundService>()) {
+      unawaited(getIt<JobOfferAlertSoundService>().acknowledge());
+    }
+  }
+
   AcceptFoodOffer get _accept =>
       widget.acceptOffer ?? getIt<ApiService>().acceptFoodDispatchOffer;
 
@@ -86,6 +110,7 @@ class _FoodOfferPageState extends State<FoodOfferPage> {
 
   Future<void> _onAccept() async {
     if (_busy || _closing) return;
+    _stopAlarm();
     setState(() => _busy = true);
     try {
       final res = await _accept(widget.offer.offerId);
@@ -156,6 +181,7 @@ class _FoodOfferPageState extends State<FoodOfferPage> {
 
   Future<void> _onDecline() async {
     if (_busy || _closing) return;
+    _stopAlarm();
     setState(() => _busy = true);
     try {
       await _decline(widget.offer.offerId);
@@ -168,6 +194,7 @@ class _FoodOfferPageState extends State<FoodOfferPage> {
   }
 
   void _onExpired() {
+    _stopAlarm();
     _snack('dispatch_offer.error_expired'.tr());
     _closeLater(false);
   }

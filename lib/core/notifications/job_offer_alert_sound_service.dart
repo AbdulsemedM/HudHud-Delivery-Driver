@@ -1,27 +1,58 @@
+import 'dart:async';
+
 import 'package:audioplayers/audioplayers.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:hudhud_delivery_driver/core/notifications/fcm_local_notification.dart';
 import 'package:hudhud_delivery_driver/core/notifications/job_offer_alert_store.dart';
 import 'package:hudhud_delivery_driver/core/notifications/legacy_notification_mapper.dart';
 import 'package:hudhud_delivery_driver/core/notifications/notification_events.dart';
 import 'package:hudhud_delivery_driver/core/utils/logger.dart';
 
-/// Loops the job-offer alert sound until the driver acknowledges it.
+/// Rings the job-offer alarm on a loop, like a phone alarm, until the driver
+/// accepts, declines or opens the offer ([acknowledge]).
 class JobOfferAlertSoundService {
   JobOfferAlertSoundService({
     required JobOfferAlertStore store,
     required AppLogger logger,
     AudioPlayer? player,
+    this.maxRingDuration = const Duration(seconds: 60),
   })  : _store = store,
         _logger = logger,
         _player = player ?? AudioPlayer();
 
-  static const _assetPath = 'sound/notification_sound.mp3';
+  static const assetPath = 'sound/job_offer_alarm.wav';
+
+  /// Android only: raises the alarm stream to max while ringing and restores
+  /// the driver's volume afterwards (see MainActivity.kt).
+  static const _volumeChannel =
+      MethodChannel('hudhud_delivery_driver/alarm_volume');
+
+  /// Alarm stream on Android (loud even when media volume is down) and the
+  /// playback category on iOS (rings even with the silent switch on).
+  static final AudioContext alarmContext = AudioContext(
+    android: const AudioContextAndroid(
+      contentType: AndroidContentType.sonification,
+      usageType: AndroidUsageType.alarm,
+      audioFocus: AndroidAudioFocus.gainTransientMayDuck,
+      stayAwake: true,
+    ),
+    iOS: AudioContextIOS(
+      category: AVAudioSessionCategory.playback,
+      options: const {AVAudioSessionOptions.duckOthers},
+    ),
+  );
+
+  /// Safety cap: stop ringing if nobody answers (e.g. the offer vanished).
+  final Duration maxRingDuration;
 
   final JobOfferAlertStore _store;
   final AppLogger _logger;
   final AudioPlayer _player;
 
   bool _playing = false;
+  Timer? _capTimer;
 
   bool get isPlaying => _playing;
 
@@ -49,42 +80,55 @@ class JobOfferAlertSoundService {
     await _store.setPending(true);
   }
 
+  /// App back in the foreground with an unanswered offer.
   Future<void> resumePendingAlert() async {
     if (!await _store.isPending()) return;
     await startLoop();
   }
 
+  /// Starts ringing in-app. Any insistent tray alarm is silenced first so
+  /// the two never ring over each other.
   Future<void> startLoop() async {
     if (_playing) return;
+    _playing = true;
+    await FcmLocalNotification.silenceJobOfferAlarms();
+    await _setAlarmVolumeBoost(true);
     try {
+      await _player.setAudioContext(alarmContext);
       await _player.setReleaseMode(ReleaseMode.loop);
-      await _player.play(AssetSource(_assetPath));
-      _playing = true;
+      await _player.setVolume(1.0);
+      await _player.play(AssetSource(assetPath));
+      _capTimer?.cancel();
+      _capTimer = Timer(maxRingDuration, () => unawaited(acknowledge()));
     } catch (e, stackTrace) {
+      _playing = false;
+      await _setAlarmVolumeBoost(false);
       _logger.error('Failed to start job-offer alert sound', e, stackTrace);
     }
   }
 
-  /// Plays the alert once (no loop, nothing persisted). Used for food-dispatch
-  /// offers, whose full-screen card has its own countdown. No-op while the
-  /// looping job-offer alert is already playing.
-  Future<void> playOnce() async {
-    if (_playing) return;
+  Future<void> _setAlarmVolumeBoost(bool boost) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     try {
-      await _player.setReleaseMode(ReleaseMode.stop);
-      await _player.play(AssetSource(_assetPath));
-    } catch (e, stackTrace) {
-      _logger.error('Failed to play offer alert sound', e, stackTrace);
+      await _volumeChannel.invokeMethod<bool>(boost ? 'boost' : 'restore');
+    } catch (_) {
+      // Background isolate / tests: no activity channel, ring as-is.
     }
   }
 
+  /// The driver answered (accept / decline / opened the offer) or the offer
+  /// expired: stop ringing everywhere.
   Future<void> acknowledge() async {
     _playing = false;
+    _capTimer?.cancel();
+    _capTimer = null;
     try {
       await _player.stop();
     } catch (e, stackTrace) {
       _logger.error('Failed to stop job-offer alert sound', e, stackTrace);
     }
+    await _setAlarmVolumeBoost(false);
+    await FcmLocalNotification.silenceJobOfferAlarms();
     await _store.clearPending();
   }
 

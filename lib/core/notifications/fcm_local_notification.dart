@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:hudhud_delivery_driver/core/models/food_dispatch_offer.dart';
 import 'package:hudhud_delivery_driver/core/notifications/legacy_notification_mapper.dart';
 import 'package:hudhud_delivery_driver/core/notifications/notification_events.dart';
 import 'package:hudhud_delivery_driver/core/utils/logger.dart';
@@ -20,6 +22,19 @@ class FcmLocalNotification {
       'Order updates, job offers, and wallet movements';
   static const androidSoundResource = 'notification_sound';
   static const iosSoundFile = 'notification_sound.caf';
+
+  /// Job offers ring a loud alarm on their own channel. Channel sound can't
+  /// change after creation, so bump the id if the sound ever changes.
+  static const jobOfferChannelId = 'job_offers_v1';
+  static const jobOfferChannelName = 'New job offers';
+  static const jobOfferChannelDescription =
+      'Rings until you accept or decline a new job offer';
+  static const jobOfferAndroidSound = 'job_offer_alarm';
+  static const jobOfferIosSound = 'job_offer_alarm.wav';
+
+  /// Android `Notification.FLAG_INSISTENT`: the sound repeats until the
+  /// notification is opened, dismissed or cancelled.
+  static const _flagInsistent = 4;
 
   static FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
@@ -56,9 +71,35 @@ class FcmLocalNotification {
       playSound: true,
       sound: RawResourceAndroidNotificationSound(androidSoundResource),
     );
+    const jobOfferChannel = AndroidNotificationChannel(
+      jobOfferChannelId,
+      jobOfferChannelName,
+      description: jobOfferChannelDescription,
+      importance: Importance.max,
+      playSound: true,
+      sound: RawResourceAndroidNotificationSound(jobOfferAndroidSound),
+      audioAttributesUsage: AudioAttributesUsage.alarm,
+      enableVibration: true,
+    );
     final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin>();
     await androidPlugin?.createNotificationChannel(channel);
+    await androidPlugin?.createNotificationChannel(jobOfferChannel);
+  }
+
+  /// Stops insistent job-offer alarms in the tray (the driver answered, or
+  /// the app took over ringing in the foreground).
+  static Future<void> silenceJobOfferAlarms() async {
+    try {
+      final active = await _plugin.getActiveNotifications();
+      for (final n in active) {
+        if (n.channelId == jobOfferChannelId && n.id != null) {
+          await _plugin.cancel(n.id!, tag: n.tag);
+        }
+      }
+    } catch (_) {
+      // Not initialised yet / unsupported platform: nothing is ringing.
+    }
   }
 
   /// Shows a tray notification. Returns false when the payload should stay silent.
@@ -92,6 +133,9 @@ class FcmLocalNotification {
 
     await ensureReady();
 
+    final isJobOffer = NotificationEvents.isJobOfferEvent(event) ||
+        FoodDispatchOffer.isOfferPush(message.data);
+
     final redacted = AppLogger.redactSensitive(message.data);
     final payload = jsonEncode(
       redacted is Map ? Map<String, dynamic>.from(redacted) : message.data,
@@ -102,22 +146,48 @@ class FcmLocalNotification {
       title,
       body,
       NotificationDetails(
-        android: AndroidNotificationDetails(
-          channelId,
-          channelName,
-          channelDescription: channelDescription,
-          importance: Importance.high,
-          priority: Priority.high,
-          playSound: playSound,
-          sound: playSound
-              ? const RawResourceAndroidNotificationSound(androidSoundResource)
-              : null,
-        ),
+        android: isJobOffer
+            ? AndroidNotificationDetails(
+                jobOfferChannelId,
+                jobOfferChannelName,
+                channelDescription: jobOfferChannelDescription,
+                importance: Importance.max,
+                priority: Priority.max,
+                category: AndroidNotificationCategory.alarm,
+                playSound: playSound,
+                silent: !playSound,
+                sound: playSound
+                    ? const RawResourceAndroidNotificationSound(
+                        jobOfferAndroidSound,
+                      )
+                    : null,
+                audioAttributesUsage: AudioAttributesUsage.alarm,
+                // Ring like an alarm until the driver reacts.
+                additionalFlags: playSound
+                    ? Int32List.fromList(const [_flagInsistent])
+                    : null,
+              )
+            : AndroidNotificationDetails(
+                channelId,
+                channelName,
+                channelDescription: channelDescription,
+                importance: Importance.high,
+                priority: Priority.high,
+                playSound: playSound,
+                silent: !playSound,
+                sound: playSound
+                    ? const RawResourceAndroidNotificationSound(
+                        androidSoundResource,
+                      )
+                    : null,
+              ),
         iOS: DarwinNotificationDetails(
           presentAlert: true,
           presentBadge: true,
           presentSound: playSound,
-          sound: playSound ? iosSoundFile : null,
+          sound: playSound
+              ? (isJobOffer ? jobOfferIosSound : iosSoundFile)
+              : null,
         ),
       ),
       payload: payload,

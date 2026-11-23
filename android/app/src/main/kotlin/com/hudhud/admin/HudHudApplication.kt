@@ -39,7 +39,29 @@ class HudHudApplication : Application() {
                 )
             }
 
+        // Job offers: loud alarm on its own channel. Must match
+        // FcmLocalNotification.jobOfferChannelId in Dart.
+        val alarmUri =
+            Uri.parse("android.resource://$packageName/${R.raw.job_offer_alarm}")
+        val jobOfferChannel =
+            NotificationChannel(
+                "job_offers_v1",
+                "New job offers",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "Rings until you accept or decline a new job offer"
+                enableVibration(true)
+                setSound(
+                    alarmUri,
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
+            }
+
         val manager = getSystemService(NotificationManager::class.java)
         manager?.createNotificationChannel(channel)
+        manager?.createNotificationChannel(jobOfferChannel)
     }
 }
