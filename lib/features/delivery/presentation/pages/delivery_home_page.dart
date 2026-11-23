@@ -2009,7 +2009,8 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
   ) async {
     _newRequestDialogOpen = true;
     final alert = getIt<JobOfferAlertSoundService>();
-    unawaited(alert.playOnce());
+    // Rings on a loop until the driver opens or dismisses the pop-up.
+    unawaited(alert.startLoop());
     bool open;
     try {
       open = await NewDeliveryRequestDialog.show(context, requests);

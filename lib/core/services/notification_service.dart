@@ -149,10 +149,10 @@ class NotificationService {
 
   Future<void> _onForegroundMessage(RemoteMessage message) async {
     // Phase 10: a food-order offer opens the full-screen offer card at once
-    // (no banner to tap; the card has its own countdown).
+    // (no banner to tap; the card has its own countdown). The offer page
+    // rings the alarm until the driver accepts, declines or it expires.
     if (FoodDispatchOffer.isOfferPush(message.data) &&
         getIt.isRegistered<FoodOfferCoordinator>()) {
-      await getIt<JobOfferAlertSoundService>().playOnce();
       await getIt<FoodOfferCoordinator>().handlePush(
         Map<String, dynamic>.from(message.data),
       );
