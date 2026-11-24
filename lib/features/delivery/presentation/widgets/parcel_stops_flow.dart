@@ -9,6 +9,7 @@ import 'package:hudhud_delivery_driver/core/services/api_service.dart';
 import 'package:hudhud_delivery_driver/core/services/location_service.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/parcel_courier_widgets.dart';
 import 'package:hudhud_delivery_driver/core/utils/driver_error_messages.dart';
+import 'package:hudhud_delivery_driver/core/utils/phone_launcher.dart';
 
 String _errorText(Object error) => DriverErrorMessages.message(error);
 
@@ -178,7 +179,8 @@ class _ParcelStopsFlowState extends State<ParcelStopsFlow> {
   }
 
   Future<void> _call(String phone) async {
-    await launchUrl(Uri(scheme: 'tel', path: phone));
+    // Through PhoneLauncher so 2519… gets its "+" and dials internationally.
+    await PhoneLauncher.call(phone);
   }
 
   @override
