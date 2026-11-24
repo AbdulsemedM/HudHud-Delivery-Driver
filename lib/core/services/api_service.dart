@@ -1920,6 +1920,7 @@ class ApiService {
     String? notes,
     String? signatureData,
     List<String>? photos,
+    File? proofPhoto,
   }) async {
     final body = <String, dynamic>{};
     if (actualDistance != null) body['actual_distance'] = actualDistance;
@@ -1946,6 +1947,38 @@ class ApiService {
       body['signature_data'] = signatureData;
     }
     if (photos != null && photos.isNotEmpty) body['photos'] = photos;
+
+    // The drop-off photo (`delivery.require_photo_proof`, 422
+    // DELIVERY_PROOF_REQUIRED without it). Multipart only when there is a
+    // file, so a completion without one stays the plain JSON POST.
+    if (proofPhoto != null) {
+      final token = await _secureStorage.getToken();
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse(
+          '${AppConfig.baseUrl}${ApiConfig.driverOrderCompleteEndpoint(orderId)}',
+        ),
+      );
+      request.headers['Accept'] = 'application/json';
+      if (token != null) request.headers['Authorization'] = 'Bearer $token';
+      body.forEach((key, value) {
+        if (value is List) {
+          for (var i = 0; i < value.length; i++) {
+            request.fields['$key[$i]'] = '${value[i]}';
+          }
+        } else {
+          request.fields[key] = '$value';
+        }
+      });
+      request.files.add(
+        await http.MultipartFile.fromPath('delivery_proof', proofPhoto.path),
+      );
+      final res = await _sendMultipart(request);
+      return res == null
+          ? <String, dynamic>{}
+          : Map<String, dynamic>.from(res as Map);
+    }
+
     final res = await post(
       ApiConfig.driverOrderCompleteEndpoint(orderId),
       body: body,

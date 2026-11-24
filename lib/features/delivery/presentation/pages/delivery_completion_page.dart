@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
 import 'package:hudhud_delivery_driver/core/models/delivery_otp.dart';
+import 'package:hudhud_delivery_driver/core/models/driver_food_order.dart';
 import 'package:hudhud_delivery_driver/core/notifications/notification_events.dart';
 import 'package:hudhud_delivery_driver/core/models/delivery_pricing.dart';
 import 'package:hudhud_delivery_driver/core/models/parcel_extras.dart';
@@ -72,6 +75,12 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
     with WidgetsBindingObserver {
   bool _loading = true;
   bool _submitting = false;
+
+  /// Street pickup drop-off photo. The server asks for it with 422
+  /// DELIVERY_PROOF_REQUIRED when `delivery.require_photo_proof` is on;
+  /// from then on the slide opens the camera first.
+  File? _proofPhoto;
+  bool _photoRequired = false;
   bool _resending = false;
   String? _error;
 
@@ -701,6 +710,11 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
       return;
     }
 
+    if (widget.isStreetPickup && _photoRequired && _proofPhoto == null) {
+      if (!await _takeProofPhoto()) return;
+      if (!mounted) return;
+    }
+
     setState(() {
       _submitting = true;
       _error = null;
@@ -727,6 +741,7 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
               completionLongitude: position?['longitude'] as double?,
               completionAccuracy: position?['accuracy'] as double?,
               completionCapturedAt: position?['recorded_at'] as String?,
+              proofPhoto: _proofPhoto,
             )
           : await api.completeDeliveryRequest(
               deliveryId: widget.deliveryId,
@@ -753,6 +768,21 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (!mounted) return;
+      // The server wants a photo of the drop-off: open the camera and try
+      // again with it, instead of a dead end the rider cannot act on.
+      if (widget.isStreetPickup &&
+          GiftDeliveryCode.classify(e, codeWasSent: false) ==
+              GiftDeliveryCodeError.proofRequired) {
+        setState(() {
+          _submitting = false;
+          _photoRequired = true;
+          _proofPhoto = null;
+        });
+        if (await _takeProofPhoto() && mounted) {
+          await _submitCompletion();
+        }
+        return;
+      }
       final otpError =
           e is AppException ? DeliveryOtpError.fromException(e) : null;
       if (otpError != null) {
@@ -796,6 +826,89 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
         ),
       );
     }
+  }
+
+  /// Camera only: a gallery pick is not proof of having been at the drop-off.
+  /// False when the rider backs out or the camera fails.
+  Future<bool> _takeProofPhoto() async {
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.camera,
+        maxWidth: 1920,
+        imageQuality: 85,
+      );
+      if (picked == null || !mounted) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Take a photo of where you left the order to complete this delivery.',
+              ),
+              backgroundColor: Colors.orange,
+            ),
+          );
+        }
+        return false;
+      }
+      setState(() => _proofPhoto = File(picked.path));
+      return true;
+    } catch (_) {
+      if (!mounted) return false;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not open the camera. Try again.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return false;
+    }
+  }
+
+  Widget _buildProofPhotoCard() {
+    final photo = _proofPhoto;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: photo == null ? Colors.orange.shade300 : Colors.green.shade300,
+        ),
+      ),
+      child: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: SizedBox(
+              width: 56,
+              height: 56,
+              child: photo == null
+                  ? ColoredBox(
+                      color: Colors.orange.shade50,
+                      child: Icon(
+                        Icons.photo_camera_outlined,
+                        color: Colors.orange.shade700,
+                      ),
+                    )
+                  : Image.file(photo, fit: BoxFit.cover),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              photo == null
+                  ? 'Photo of the drop-off required'
+                  : 'Drop-off photo ready',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+          TextButton(
+            onPressed: _submitting ? null : _takeProofPhoto,
+            child: Text(photo == null ? 'Take photo' : 'Retake'),
+          ),
+        ],
+      ),
+    );
   }
 
   void _clearOtpFields() {
@@ -1113,6 +1226,11 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
                           _parcel = _parcel?.withDeliveryPhotos(count);
                         }),
                       ),
+                      const SizedBox(height: 12),
+                    ],
+                    if (widget.isStreetPickup &&
+                        (_photoRequired || _proofPhoto != null)) ...[
+                      _buildProofPhotoCard(),
                       const SizedBox(height: 12),
                     ],
                     SlideToConfirmButton(
