@@ -368,5 +368,10 @@
     "more": "+{count} أخرى",
     "later": "لاحقًا",
     "view": "عرض"
+  },
+  "package_photo": {
+    "title": "صورة الطرد",
+    "tap_to_enlarge": "اضغط على الصورة لتكبيرها",
+    "unavailable": "الصورة غير متاحة"
   }
 }

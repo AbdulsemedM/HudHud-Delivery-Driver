@@ -26,6 +26,8 @@ import 'package:hudhud_delivery_driver/features/delivery/presentation/delivery_o
 import 'package:hudhud_delivery_driver/features/delivery/presentation/pages/available_delivery_map_page.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/dispatch_message_banner.dart';
 import 'package:hudhud_delivery_driver/core/utils/driver_error_messages.dart';
+import 'package:hudhud_delivery_driver/core/models/package_photo.dart';
+import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/package_photos.dart';
 
 class AvailableDeliveriesScreen extends StatefulWidget {
   const AvailableDeliveriesScreen({Key? key}) : super(key: key);
@@ -506,6 +508,13 @@ class _DeliveryCard extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
+            ],
+
+            // The customer's photo of the item: whether it fits the bike is
+            // easier to judge from a picture than from "[photo attached]".
+            if (PackagePhoto.fromDelivery(delivery).isNotEmpty) ...[
+              const SizedBox(height: 8),
+              PackagePhotoStrip.fromDelivery(delivery, size: 56),
             ],
 
             const SizedBox(height: 8),

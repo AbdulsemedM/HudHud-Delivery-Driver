@@ -366,5 +366,10 @@
     "more": "+{count} more",
     "later": "Later",
     "view": "View"
+  },
+  "package_photo": {
+    "title": "Package photo",
+    "tap_to_enlarge": "Tap a photo to enlarge",
+    "unavailable": "Photo unavailable"
   }
 }

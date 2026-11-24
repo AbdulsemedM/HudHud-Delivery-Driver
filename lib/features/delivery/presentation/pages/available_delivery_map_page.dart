@@ -20,6 +20,8 @@ import 'package:hudhud_delivery_driver/features/delivery/presentation/active_job
 import 'package:hudhud_delivery_driver/features/delivery/presentation/delivery_otp_accept_feedback.dart';
 import 'package:hudhud_delivery_driver/features/finance/presentation/widgets/financial_transparency_card.dart';
 import 'package:hudhud_delivery_driver/core/utils/driver_error_messages.dart';
+import 'package:hudhud_delivery_driver/core/models/package_photo.dart';
+import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/package_photos.dart';
 
 /// Map preview for an available delivery: pickup/dropoff markers + details sheet.
 class AvailableDeliveryMapPage extends StatefulWidget {
@@ -743,6 +745,16 @@ class _AvailableDeliveryMapPageState extends State<AvailableDeliveryMapPage> {
                         packageDesc,
                         style: TextStyle(
                             fontSize: 13, color: Colors.grey.shade700),
+                      ),
+                    ],
+                    // Before "Accept Delivery": the rider sees what they are
+                    // committing to carry.
+                    if (PackagePhoto.fromDelivery(_delivery).isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      PackagePhotoStrip.fromDelivery(
+                        _delivery,
+                        size: 96,
+                        showTitle: true,
                       ),
                     ],
                     const SizedBox(height: 16),
