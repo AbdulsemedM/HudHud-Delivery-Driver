@@ -212,8 +212,10 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
       return _JobState.unknown;
     }
     // Not the active job any more: find out whether it was cancelled or
-    // already completed.
-    if (widget.isStreetPickup) return _JobState.cancelled;
+    // already completed. Street pickups go through the same check: treating
+    // any current-status mismatch as "cancelled" closed this page on a live
+    // order whenever current-status lagged or flickered. The detail endpoint
+    // answers for street pickups (410 cancelled, else the order's status).
 
     // This branch reads the detail endpoint, which rebuilds pricing and the
     // earning breakdown. At a five-second cadence that is far too often, and

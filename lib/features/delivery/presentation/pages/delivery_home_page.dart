@@ -55,6 +55,8 @@ import 'package:hudhud_delivery_driver/features/notifications/presentation/widge
 import 'package:easy_localization/easy_localization.dart';
 import 'package:firebase_messaging/firebase_messaging.dart' show RemoteMessage;
 import 'package:hudhud_delivery_driver/core/utils/driver_error_messages.dart';
+import 'package:hudhud_delivery_driver/core/models/street_pickup.dart';
+import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/street_pickup_cancel_sheet.dart';
 
 class DeliveryHomePage extends StatefulWidget {
   const DeliveryHomePage({
@@ -751,8 +753,16 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
 
   bool get _callReceiver => _deliveryStatus == 'in_transit';
 
-  String? get _activeCallPhone =>
-      _callReceiver ? _receiverPhone : _senderPhone;
+  /// A street pickup's only contact is the walk-up customer (the server
+  /// used to put the rider's own phone in the pickup contact, so "Call"
+  /// before the trip rang the rider). Prefer the customer in both phases.
+  String? get _activeCallPhone {
+    if (_isStreetPickup) {
+      final customer = _receiverPhone;
+      return customer != null && customer.isNotEmpty ? customer : _senderPhone;
+    }
+    return _callReceiver ? _receiverPhone : _senderPhone;
+  }
 
   Future<void> _callActiveContact() async {
     final ok = await PhoneLauncher.call(_activeCallPhone);
@@ -2107,6 +2117,9 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
     int deliveryId, {
     bool silent = true,
   }) async {
+    // A parcel endpoint: given a street pickup's order id it can answer for
+    // an unrelated parcel with the same number and disable Start.
+    if (_isStreetPickup) return null;
     if (_isLoadingBranchHandoff) return _branchHandoff;
     if (mounted && _activeDeliveryId == deliveryId) {
       setState(() => _isLoadingBranchHandoff = true);
@@ -2382,19 +2395,31 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
 
   Future<void> _cancelOrder() async {
     if (_activeDeliveryId == null || _isCancellingOrder) return;
-    if (!await _confirmCancelOrder() || !mounted) return;
+    // A street pickup is cancelled outright, with a reason the server keeps
+    // and the customer is texted about; other jobs keep the plain confirm.
+    ({StreetPickupCancelReason reason, String note})? streetCancel;
+    if (_isStreetPickup) {
+      streetCancel = await showStreetPickupCancelSheet(context);
+      if (streetCancel == null || !mounted) return;
+    } else if (!await _confirmCancelOrder() || !mounted) {
+      return;
+    }
     final deliveryId = _activeDeliveryId;
     if (deliveryId == null) return;
     setState(() => _isCancellingOrder = true);
     try {
       final api = getIt<ApiService>();
-      if (_isStreetPickup) {
-        await api.cancelDriverOrderById(deliveryId);
+      if (streetCancel != null) {
+        await api.cancelDriverOrderById(
+          deliveryId,
+          reason: streetCancel.reason.code,
+          note: streetCancel.note,
+        );
         if (!mounted) return;
         _clearActiveDelivery();
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Delivery cancelled'),
+            content: Text('Street pickup cancelled. The customer was told.'),
             backgroundColor: Colors.green,
           ),
         );
@@ -3476,6 +3501,9 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
                       constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                       tooltip: _callReceiver ? 'Call receiver' : 'Call sender',
                     ),
+                  // Parcel chat route: a street pickup has none (its id is
+                  // an order id), and the customer is a phone call away.
+                  if (!_isStreetPickup)
                   IconButton(
                     onPressed: _openActiveDeliveryChat,
                     icon: const Icon(Icons.message_outlined, color: Colors.white, size: 22),
@@ -3665,6 +3693,25 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
                   thumbIconColor: Colors.white,
                   onConfirmed: () => _openCompletionPage(),
                 ),
+                // The walk-up customer can vanish mid-trip; before this there
+                // was no way out of an in-transit street pickup.
+                if (_isStreetPickup) ...[
+                  const SizedBox(height: 8),
+                  Center(
+                    child: TextButton.icon(
+                      onPressed: _isCancellingOrder ? null : _cancelOrder,
+                      style: TextButton.styleFrom(foregroundColor: Colors.white),
+                      icon: _isCancellingOrder
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            )
+                          : const Icon(Icons.person_off_outlined, size: 18),
+                      label: const Text('Customer not available / cancel'),
+                    ),
+                  ),
+                ],
               ],
             ],
           ),

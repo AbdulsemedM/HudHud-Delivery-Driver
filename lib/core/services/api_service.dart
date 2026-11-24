@@ -30,6 +30,8 @@ import 'package:hudhud_delivery_driver/core/models/branch_handoff.dart';
 import 'package:hudhud_delivery_driver/core/models/collection_payment_result.dart';
 import 'package:hudhud_delivery_driver/core/models/driver_current_status.dart';
 import 'package:hudhud_delivery_driver/core/models/delivery_estimate.dart';
+import 'package:hudhud_delivery_driver/core/models/street_pickup.dart';
+import 'package:hudhud_delivery_driver/core/utils/json_parse.dart';
 import 'package:hudhud_delivery_driver/core/models/available_food_order.dart';
 import 'package:hudhud_delivery_driver/core/models/driver_food_order.dart';
 import 'package:hudhud_delivery_driver/core/models/food_dispatch_offer.dart';
@@ -1814,6 +1816,9 @@ class ApiService {
     required double deliveryLongitude,
     required String idempotencyKey,
     String? pickupLocation,
+    double? pickupLatitude,
+    double? pickupLongitude,
+    String? customerName,
     String? deliveryNotes,
     double? totalAmount,
     String paymentMethod = 'cash_on_delivery',
@@ -1831,6 +1836,14 @@ class ApiService {
       'payment_method': paymentMethod,
       'client_reference': clientReference ?? idempotencyKey,
     };
+    // Omitted, the server uses the rider's last known position.
+    if (pickupLatitude != null && pickupLongitude != null) {
+      body['pickup_latitude'] = pickupLatitude;
+      body['pickup_longitude'] = pickupLongitude;
+    }
+    if (customerName != null && customerName.trim().isNotEmpty) {
+      body['customer_name'] = customerName.trim();
+    }
     if (deliveryNotes != null && deliveryNotes.trim().isNotEmpty) {
       body['delivery_notes'] = deliveryNotes.trim();
     }
@@ -1911,7 +1924,11 @@ class ApiService {
     final body = <String, dynamic>{};
     if (actualDistance != null) body['actual_distance'] = actualDistance;
     if (actualDuration != null) body['actual_duration'] = actualDuration;
-    if (otp != null && otp.isNotEmpty) body['otp'] = otp;
+    if (otp != null && otp.isNotEmpty) {
+      body['otp'] = otp;
+      // The field the endpoint validates; `otp` is kept for older servers.
+      body['delivery_otp'] = otp;
+    }
     if (completionLatitude != null) {
       body['completion_latitude'] = completionLatitude;
     }
@@ -1939,14 +1956,90 @@ class ApiService {
   }
 
   /// Cancel a street-pickup / commerce order (POST /driver/orders/{id}/cancel).
-  Future<Map<String, dynamic>> cancelDriverOrderById(int orderId) async {
+  ///
+  /// A street pickup is cancelled outright with [reason] (a
+  /// StreetPickupCancelReason code) and an optional [note]; other orders
+  /// ignore both.
+  Future<Map<String, dynamic>> cancelDriverOrderById(
+    int orderId, {
+    String? reason,
+    String? note,
+  }) async {
+    final body = <String, dynamic>{};
+    if (reason != null && reason.isNotEmpty) body['reason'] = reason;
+    if (note != null && note.trim().isNotEmpty) body['note'] = note.trim();
     final res = await post(
       ApiConfig.driverOrderCancelEndpoint(orderId),
-      body: <String, dynamic>{},
+      body: body,
     );
     return res == null
         ? <String, dynamic>{}
         : Map<String, dynamic>.from(res as Map);
+  }
+
+  /// Price, distance, ETA and wallet check for a street pickup. Pickup
+  /// coordinates are optional: omitted, the server uses the rider's position.
+  Future<StreetPickupQuote> quoteStreetPickup({
+    required double deliveryLatitude,
+    required double deliveryLongitude,
+    double? pickupLatitude,
+    double? pickupLongitude,
+    String? pickupLocation,
+  }) async {
+    final body = <String, dynamic>{
+      'delivery_latitude': deliveryLatitude,
+      'delivery_longitude': deliveryLongitude,
+    };
+    if (pickupLatitude != null && pickupLongitude != null) {
+      body['pickup_latitude'] = pickupLatitude;
+      body['pickup_longitude'] = pickupLongitude;
+    }
+    if (pickupLocation != null && pickupLocation.trim().isNotEmpty) {
+      body['pickup_location'] = pickupLocation.trim();
+    }
+    final res = await post(
+      ApiConfig.driverStreetPickupQuoteEndpoint,
+      body: body,
+      logTraffic: false,
+    );
+    final quote = StreetPickupQuote.fromJson(res);
+    if (quote == null) {
+      throw AppException('Could not price this trip. Try again.');
+    }
+    return quote;
+  }
+
+  /// Address search with coordinates (GET /driver/places/search).
+  Future<List<PlaceResult>> searchPlaces(
+    String query, {
+    double? biasLatitude,
+    double? biasLongitude,
+  }) async {
+    final params = <String, dynamic>{'q': query};
+    if (biasLatitude != null && biasLongitude != null) {
+      params['lat'] = biasLatitude;
+      params['lng'] = biasLongitude;
+    }
+    final res = await get(
+      ApiConfig.driverPlacesSearchEndpoint,
+      queryParams: params,
+      logTraffic: false,
+    );
+    return PlaceResult.listFrom(res);
+  }
+
+  /// Readable address for a map pin, or null when none is known.
+  Future<String?> reversePlace(double latitude, double longitude) async {
+    final res = await get(
+      ApiConfig.driverPlacesReverseEndpoint,
+      queryParams: {'lat': latitude, 'lng': longitude},
+      logTraffic: false,
+    );
+    final data = JsonParse.toMap(JsonParse.toMap(res)?['data']);
+    final address = data?['address']?.toString().trim();
+    if (address != null && address.isNotEmpty) return address;
+    final name = data?['name']?.toString().trim();
+    return name != null && name.isNotEmpty ? name : null;
   }
 
   /// Quote fare/distance for a courier delivery (POST /services/delivery/estimate).

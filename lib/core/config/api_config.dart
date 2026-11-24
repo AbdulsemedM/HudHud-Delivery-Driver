@@ -162,6 +162,16 @@ class ApiConfig {
   static const String driverStreetPickupEndpoint =
       '/driver/orders/street-pickup';
 
+  /// Server price, distance, ETA and wallet check for a street pickup.
+  static const String driverStreetPickupQuoteEndpoint =
+      '/driver/orders/street-pickup/quote';
+
+  /// Address search through the API (Google server-side, OSM fallback).
+  static const String driverPlacesSearchEndpoint = '/driver/places/search';
+
+  /// Address for a map pin.
+  static const String driverPlacesReverseEndpoint = '/driver/places/reverse';
+
   /// Assigned active commerce orders (includes street pickup).
   static const String driverOrdersActiveEndpoint = '/driver/orders/active';
 

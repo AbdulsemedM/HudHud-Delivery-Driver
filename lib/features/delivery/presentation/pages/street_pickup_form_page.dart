@@ -3,36 +3,47 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:geocoding/geocoding.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
-import 'package:hudhud_delivery_driver/core/constants/payment_method_codes.dart';
 import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
+import 'package:hudhud_delivery_driver/core/models/street_pickup.dart';
+import 'package:hudhud_delivery_driver/core/services/active_delivery_cache.dart';
+import 'package:hudhud_delivery_driver/core/services/api_service.dart';
 import 'package:hudhud_delivery_driver/core/services/driver_location_heartbeat.dart';
 import 'package:hudhud_delivery_driver/core/services/location_service.dart';
-import 'package:hudhud_delivery_driver/core/services/places_service.dart';
+import 'package:hudhud_delivery_driver/core/utils/app_currency.dart';
+import 'package:hudhud_delivery_driver/core/utils/error_handler.dart';
 import 'package:hudhud_delivery_driver/core/utils/ethiopian_phone_number.dart';
-import 'package:hudhud_delivery_driver/features/delivery/presentation/pages/street_pickup_confirm_page.dart';
+import 'package:hudhud_delivery_driver/core/utils/json_parse.dart';
+import 'package:hudhud_delivery_driver/core/utils/payment_idempotency.dart';
 
-/// Draft values collected before the confirmation / submit step.
-class StreetPickupDraft {
-  const StreetPickupDraft({
-    required this.customerPhone,
-    required this.deliveryLocation,
-    required this.deliveryLatitude,
-    required this.deliveryLongitude,
-    this.pickupLocation,
-    this.paymentMethod = PaymentMethodCodes.cashOnDelivery,
-  });
+/// Which point the map pin and the search box are editing.
+enum StreetPickupPoint { pickup, dropoff }
 
-  final String customerPhone;
-  final String deliveryLocation;
-  final double deliveryLatitude;
-  final double deliveryLongitude;
-  final String? pickupLocation;
-  final String paymentMethod;
+/// A chosen point: coordinates plus the address the rider sees and the order
+/// stores.
+class StreetPickupStop {
+  const StreetPickupStop({required this.position, required this.label});
+
+  final LatLng position;
+  final String label;
+
+  StreetPickupStop copyWith({LatLng? position, String? label}) =>
+      StreetPickupStop(
+        position: position ?? this.position,
+        label: label ?? this.label,
+      );
 }
 
-/// Collects customer phone and destination for street pickup.
+/// Create a street pickup on one screen.
+///
+/// The map is always usable: drag it and the pin sets the point being edited,
+/// with its address filled in from the server. Typing in an address field
+/// searches as you type (through the API, so no app key can block it); a
+/// suggestion moves the map there. Pickup starts at the rider's position and
+/// can be changed the same way. The price shown is the one the order gets.
+///
+/// Pops the created order map (as the old two-screen flow did), which the
+/// home page turns into the active job.
 class StreetPickupFormPage extends StatefulWidget {
   const StreetPickupFormPage({super.key});
 
@@ -41,571 +52,902 @@ class StreetPickupFormPage extends StatefulWidget {
 }
 
 class _StreetPickupFormPageState extends State<StreetPickupFormPage> {
-  final _formKey = GlobalKey<FormState>();
-  final _phoneController = TextEditingController();
-  final _searchController = TextEditingController();
-  final _addressController = TextEditingController();
-
   static const LatLng _addisFallback = LatLng(8.9806, 38.7578);
   static const Duration _searchDebounce = Duration(milliseconds: 350);
-  static const Duration _geocodeDebounce = Duration(milliseconds: 400);
+  static const Duration _quoteDebounce = Duration(milliseconds: 500);
+  static const Color _pickupColor = Color(0xFF2E7D32);
+  static const Color _dropoffColor = Color(0xFFF55905);
 
-  GoogleMapController? _mapController;
+  final _formKey = GlobalKey<FormState>();
+  final _phoneController = TextEditingController();
+  final _nameController = TextEditingController();
+  final _notesController = TextEditingController();
+  final _pickupController = TextEditingController();
+  final _dropoffController = TextEditingController();
+  final _pickupFocus = FocusNode();
+  final _dropoffFocus = FocusNode();
 
-  /// Confirmed destination (set after place select, or map drag once unlocked).
-  LatLng? _destination;
-  LatLng? _searchBias;
+  /// Minted once: a retry after a timeout returns the same order.
+  late final String _idempotencyKey = PaymentIdempotency.streetPickupKey();
+
+  GoogleMapController? _map;
   LatLng? _cameraTarget;
-  bool _geocoding = false;
-  bool _loadingCamera = true;
-  bool _searchingPlaces = false;
-  bool _resolvingPlace = false;
+  bool _userMovedMap = false;
+  bool _programmaticMove = false;
 
-  /// False until the driver picks a Places suggestion; map gestures stay locked.
-  bool _mapInteractive = false;
+  StreetPickupPoint _active = StreetPickupPoint.dropoff;
+  StreetPickupStop? _pickup;
+  StreetPickupStop? _dropoff;
 
-  /// Bumped on each place select so [GoogleMap] remounts at the chosen coords.
-  int _mapSessionId = 0;
+  /// True while the pickup is still "where I am now" (not chosen by hand).
+  bool _pickupIsMyLocation = true;
 
-  /// True while we animate the camera from a search selection (ignore idle sync thrash).
-  bool _programmaticCameraMove = false;
-  List<PlacePrediction> _predictions = const [];
-  Timer? _searchDebounceTimer;
-  Timer? _geocodeDebounceTimer;
-  int _searchRequestId = 0;
-  int _geocodeRequestId = 0;
+  List<PlaceResult> _results = const [];
+  bool _searching = false;
+  String? _searchError;
+  Timer? _searchTimer;
+  int _searchSeq = 0;
 
-  /// Skips autocomplete when we set the search field after a place pick / reverse geocode.
-  bool _suppressSearchListener = false;
+  bool _resolvingAddress = false;
+  int _reverseSeq = 0;
+
+  StreetPickupQuote? _quote;
+  bool _quoting = false;
+  String? _quoteError;
+  Timer? _quoteTimer;
+  int _quoteSeq = 0;
+
+  bool _submitting = false;
+  bool _loadingStart = true;
+
+  ApiService get _api => getIt<ApiService>();
 
   @override
   void initState() {
     super.initState();
-    _searchController.addListener(_onSearchChanged);
-    unawaited(_initCameraTarget());
+    _pickupFocus.addListener(() {
+      if (_pickupFocus.hasFocus) _activate(StreetPickupPoint.pickup);
+    });
+    _dropoffFocus.addListener(() {
+      if (_dropoffFocus.hasFocus) _activate(StreetPickupPoint.dropoff);
+    });
+    unawaited(_startAtMyLocation());
   }
 
   @override
   void dispose() {
-    _searchDebounceTimer?.cancel();
-    _geocodeDebounceTimer?.cancel();
-    _searchController.removeListener(_onSearchChanged);
-    _phoneController.dispose();
-    _searchController.dispose();
-    _addressController.dispose();
-    _mapController?.dispose();
+    _searchTimer?.cancel();
+    _quoteTimer?.cancel();
+    for (final c in [
+      _phoneController,
+      _nameController,
+      _notesController,
+      _pickupController,
+      _dropoffController,
+    ]) {
+      c.dispose();
+    }
+    _pickupFocus.dispose();
+    _dropoffFocus.dispose();
+    _map?.dispose();
     super.dispose();
   }
 
-  Future<void> _initCameraTarget() async {
+  // ── where am I ──────────────────────────────────────────────────────
+
+  Future<LatLng?> _myPosition() async {
     final heartbeat = getIt<DriverLocationHeartbeat>().lastLatLng;
-    LatLng target = _addisFallback;
     if (heartbeat != null) {
-      target = LatLng(heartbeat.latitude, heartbeat.longitude);
-    } else {
-      final pos = await LocationService().getCurrentLocation();
-      if (pos != null) {
-        target = LatLng(pos.latitude, pos.longitude);
-      }
+      return LatLng(heartbeat.latitude, heartbeat.longitude);
     }
-    if (!mounted) return;
-    // GPS is only bias / preview — do not fill search or confirm destination yet.
-    setState(() {
-      _cameraTarget = target;
-      _searchBias = target;
-      _loadingCamera = false;
-    });
-  }
-
-  void _setSearchText(String value) {
-    _suppressSearchListener = true;
-    _searchController.text = value;
-    _suppressSearchListener = false;
-  }
-
-  Future<void> _reverseGeocode(
-    LatLng point, {
-    bool syncSearchField = false,
-  }) async {
-    final requestId = ++_geocodeRequestId;
-    setState(() => _geocoding = true);
     try {
-      final marks = await placemarkFromCoordinates(
-        point.latitude,
-        point.longitude,
-      );
-      if (!mounted || requestId != _geocodeRequestId) return;
-      if (marks.isEmpty) return;
-      final p = marks.first;
-      final parts = [
-        p.street,
-        p.subLocality,
-        p.locality,
-        p.administrativeArea,
-      ].whereType<String>().map((s) => s.trim()).where((s) => s.isNotEmpty);
-      final address = parts.join(', ');
-      if (address.isNotEmpty) {
-        _addressController.text = address;
-        if (syncSearchField) {
-          _setSearchText(address);
-        }
+      final pos = await LocationService().getCurrentLocation();
+      if (pos != null) return LatLng(pos.latitude, pos.longitude);
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> _startAtMyLocation() async {
+    final me = await _myPosition();
+    if (!mounted) return;
+    setState(() {
+      _cameraTarget = me ?? _addisFallback;
+      _loadingStart = false;
+      if (me != null) {
+        _pickup = StreetPickupStop(position: me, label: 'My location');
+        _pickupController.text = 'My location';
       }
-    } catch (_) {
-      // Address remains manually editable.
-    } finally {
-      if (mounted && requestId == _geocodeRequestId) {
-        setState(() => _geocoding = false);
-      }
+    });
+    if (me != null) unawaited(_fillAddress(StreetPickupPoint.pickup, me));
+  }
+
+  Future<void> _useMyLocationForPickup() async {
+    final me = await _myPosition();
+    if (!mounted) return;
+    if (me == null) {
+      _snack('Could not read your GPS. Turn on location, or move the map.');
+      return;
+    }
+    setState(() {
+      _pickupIsMyLocation = true;
+      _pickup = StreetPickupStop(position: me, label: 'My location');
+      _pickupController.text = 'My location';
+      _results = const [];
+    });
+    _activate(StreetPickupPoint.pickup, moveMap: true);
+    unawaited(_fillAddress(StreetPickupPoint.pickup, me));
+    _scheduleQuote();
+  }
+
+  // ── the point being edited ──────────────────────────────────────────
+
+  TextEditingController _controllerFor(StreetPickupPoint p) =>
+      p == StreetPickupPoint.pickup ? _pickupController : _dropoffController;
+
+  StreetPickupStop? _stopFor(StreetPickupPoint p) =>
+      p == StreetPickupPoint.pickup ? _pickup : _dropoff;
+
+  void _setStop(StreetPickupPoint p, StreetPickupStop? stop) {
+    if (p == StreetPickupPoint.pickup) {
+      _pickup = stop;
+    } else {
+      _dropoff = stop;
     }
   }
 
-  void _onCameraMove(CameraPosition position) {
-    _cameraTarget = position.target;
+  void _activate(StreetPickupPoint p, {bool moveMap = false}) {
+    if (_active != p) {
+      setState(() {
+        _active = p;
+        _results = const [];
+        _searchError = null;
+      });
+    }
+    final stop = _stopFor(p);
+    if ((moveMap || _active == p) && stop != null) {
+      unawaited(_moveMap(stop.position));
+    }
+  }
+
+  Future<void> _moveMap(LatLng to) async {
+    final map = _map;
+    if (map == null) return;
+    _programmaticMove = true;
+    try {
+      await map.animateCamera(CameraUpdate.newLatLngZoom(to, 16));
+    } catch (_) {
+    } finally {
+      // Let onCameraIdle fire for the animation before listening again.
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      _programmaticMove = false;
+    }
   }
 
   void _onCameraIdle() {
-    if (!_mapInteractive || _programmaticCameraMove) return;
     final target = _cameraTarget;
-    if (target == null) return;
+    if (_programmaticMove || !_userMovedMap || target == null) return;
+    _userMovedMap = false;
+    final p = _active;
     setState(() {
-      _destination = target;
-      _searchBias = target;
-      _predictions = const [];
+      _setStop(p, StreetPickupStop(position: target, label: 'Pinned location'));
+      if (p == StreetPickupPoint.pickup) _pickupIsMyLocation = false;
+      _results = const [];
     });
-    _geocodeDebounceTimer?.cancel();
-    _geocodeDebounceTimer = Timer(_geocodeDebounce, () {
-      unawaited(_reverseGeocode(target, syncSearchField: true));
-    });
+    unawaited(_fillAddress(p, target));
+    _scheduleQuote();
   }
 
-  Future<void> _animateTo(LatLng point) async {
-    _programmaticCameraMove = true;
+  /// Puts a readable address for [point] in that point's field.
+  Future<void> _fillAddress(StreetPickupPoint p, LatLng point) async {
+    final seq = ++_reverseSeq;
+    setState(() => _resolvingAddress = true);
+    String? address;
     try {
-      // Unlock rebuild can recreate the platform view; wait for a controller.
-      GoogleMapController? controller = _mapController;
-      for (var i = 0; i < 20 && controller == null; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-        if (!mounted) return;
-        controller = _mapController;
-      }
-      if (controller == null) return;
-      await controller.animateCamera(
-        CameraUpdate.newLatLngZoom(point, 15),
-      );
-    } finally {
-      // Let the idle callback settle, then re-enable map→search sync.
-      await Future<void>.delayed(const Duration(milliseconds: 350));
-      _programmaticCameraMove = false;
-      if (!mounted) return;
-      setState(() {
-        _destination = point;
-        _cameraTarget = point;
-        _searchBias = point;
-      });
+      address = await _api.reversePlace(point.latitude, point.longitude);
+    } catch (_) {}
+    // A newer lookup is in flight: it owns the spinner and the field.
+    if (!mounted || seq != _reverseSeq) return;
+    final stop = _stopFor(p);
+    // Only if that point has not moved on since.
+    if (stop == null || stop.position != point) {
+      setState(() => _resolvingAddress = false);
+      return;
     }
+    final label = (address == null || address.isEmpty)
+        ? '${point.latitude.toStringAsFixed(5)}, ${point.longitude.toStringAsFixed(5)}'
+        : address;
+    setState(() {
+      _resolvingAddress = false;
+      _setStop(p, stop.copyWith(label: label));
+      if (!(p == StreetPickupPoint.pickup && _pickupIsMyLocation)) {
+        _controllerFor(p).text = label;
+      }
+    });
   }
 
-  void _onSearchChanged() {
-    if (_suppressSearchListener) return;
-    _searchDebounceTimer?.cancel();
-    final query = _searchController.text.trim();
-    // Rebuild so the clear / spinner suffix stays in sync with text.
-    setState(() {});
+  // ── search ──────────────────────────────────────────────────────────
+
+  void _onQueryChanged(StreetPickupPoint p, String text) {
+    if (p == StreetPickupPoint.pickup) _pickupIsMyLocation = false;
+    _searchTimer?.cancel();
+    final query = text.trim();
     if (query.length < 2) {
-      if (_predictions.isNotEmpty || _searchingPlaces) {
-        setState(() {
-          _predictions = const [];
-          _searchingPlaces = false;
-        });
-      }
+      setState(() {
+        _results = const [];
+        _searching = false;
+        _searchError = null;
+      });
       return;
     }
-    _searchDebounceTimer = Timer(_searchDebounce, () {
-      unawaited(_runAutocomplete(query));
-    });
+    _searchTimer = Timer(_searchDebounce, () => unawaited(_search(query)));
   }
 
-  Future<void> _runAutocomplete(String query) async {
-    final requestId = ++_searchRequestId;
-    setState(() => _searchingPlaces = true);
-    try {
-      final results = await getIt<PlacesService>().autocomplete(
-        query,
-        bias: _searchBias ?? _destination ?? _addisFallback,
-      );
-      if (!mounted || requestId != _searchRequestId) return;
-      setState(() {
-        _predictions = results;
-        _searchingPlaces = false;
-      });
-    } on PlacesException catch (e) {
-      if (!mounted || requestId != _searchRequestId) return;
-      setState(() {
-        _predictions = const [];
-        _searchingPlaces = false;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message)),
-      );
-    } catch (_) {
-      if (!mounted || requestId != _searchRequestId) return;
-      setState(() {
-        _predictions = const [];
-        _searchingPlaces = false;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            _mapInteractive
-                ? 'Place search failed. Try again or adjust the map pin.'
-                : 'Place search failed. Try a different search.',
-          ),
-        ),
-      );
-    }
-  }
-
-  Future<void> _selectPrediction(PlacePrediction prediction) async {
-    FocusScope.of(context).unfocus();
-    _searchDebounceTimer?.cancel();
-    _geocodeDebounceTimer?.cancel();
-    _searchRequestId++; // drop any in-flight autocomplete
+  Future<void> _search(String query) async {
+    final seq = ++_searchSeq;
+    final bias = _stopFor(_active)?.position ??
+        _pickup?.position ??
+        _cameraTarget ??
+        _addisFallback;
     setState(() {
-      _resolvingPlace = true;
-      _predictions = const [];
-      _searchingPlaces = false;
+      _searching = true;
+      _searchError = null;
     });
-    _setSearchText(prediction.description);
     try {
-      final details =
-          await getIt<PlacesService>().placeDetails(prediction.placeId);
-      if (!mounted) return;
-      _programmaticCameraMove = true;
-      _mapController = null;
+      final results = await _api.searchPlaces(
+        query,
+        biasLatitude: bias.latitude,
+        biasLongitude: bias.longitude,
+      );
+      if (!mounted || seq != _searchSeq) return;
       setState(() {
-        _destination = details.location;
-        _cameraTarget = details.location;
-        _searchBias = details.location;
-        _mapInteractive = true;
-        _mapSessionId++;
-        _addressController.text = details.formattedAddress;
-        _resolvingPlace = false;
+        _results = results;
+        _searching = false;
+        _searchError = results.isEmpty
+            ? 'No match. Try another name, or move the map to the place.'
+            : null;
       });
-      _setSearchText(details.formattedAddress.isNotEmpty
-          ? details.formattedAddress
-          : prediction.description);
-      await WidgetsBinding.instance.endOfFrame;
-      if (!mounted) return;
-      await _animateTo(details.location);
-    } on PlacesException catch (e) {
-      if (!mounted) return;
-      setState(() => _resolvingPlace = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message)),
-      );
     } catch (_) {
-      if (!mounted) return;
-      setState(() => _resolvingPlace = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            _mapInteractive
-                ? 'Could not open that place. Try another or adjust the map.'
-                : 'Could not open that place. Try another search result.',
-          ),
-        ),
-      );
+      if (!mounted || seq != _searchSeq) return;
+      setState(() {
+        _results = const [];
+        _searching = false;
+        _searchError = 'Search is unavailable. Move the map to the place.';
+      });
     }
   }
 
-  Future<void> _continueToConfirm() async {
-    if (!_formKey.currentState!.validate()) return;
-    if (!_mapInteractive || _destination == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Search and select a destination first.'),
-        ),
+  void _choose(PlaceResult place) {
+    FocusScope.of(context).unfocus();
+    _searchSeq++;
+    final p = _active;
+    final point = LatLng(place.latitude, place.longitude);
+    setState(() {
+      _setStop(p, StreetPickupStop(position: point, label: place.label));
+      if (p == StreetPickupPoint.pickup) _pickupIsMyLocation = false;
+      _controllerFor(p).text = place.label;
+      _results = const [];
+      _searchError = null;
+    });
+    unawaited(_moveMap(point));
+    _scheduleQuote();
+    // After the pickup, the drop-off is the natural next thing to set.
+    if (p == StreetPickupPoint.pickup && _dropoff == null) {
+      _dropoffFocus.requestFocus();
+    }
+  }
+
+  // ── price ───────────────────────────────────────────────────────────
+
+  void _scheduleQuote() {
+    _quoteTimer?.cancel();
+    if (_dropoff == null) return;
+    _quoteTimer = Timer(_quoteDebounce, () => unawaited(_loadQuote()));
+  }
+
+  Future<void> _loadQuote() async {
+    final dropoff = _dropoff;
+    if (dropoff == null) return;
+    final pickup = _pickup;
+    final seq = ++_quoteSeq;
+    setState(() {
+      _quoting = true;
+      _quoteError = null;
+    });
+    try {
+      final quote = await _api.quoteStreetPickup(
+        deliveryLatitude: dropoff.position.latitude,
+        deliveryLongitude: dropoff.position.longitude,
+        pickupLatitude: pickup?.position.latitude,
+        pickupLongitude: pickup?.position.longitude,
+        pickupLocation: pickup?.label,
       );
+      if (!mounted || seq != _quoteSeq) return;
+      setState(() {
+        _quote = quote;
+        _quoting = false;
+      });
+    } on AppException catch (e) {
+      if (!mounted || seq != _quoteSeq) return;
+      setState(() {
+        _quote = null;
+        _quoting = false;
+        _quoteError = _messageFor(e);
+      });
+    } catch (_) {
+      if (!mounted || seq != _quoteSeq) return;
+      setState(() {
+        _quote = null;
+        _quoting = false;
+        _quoteError = 'Could not price this trip. It is priced again when you create it.';
+      });
+    }
+  }
+
+  // ── create ──────────────────────────────────────────────────────────
+
+  bool get _walletBlocks => _quote?.wallet?.canCreate == false;
+
+  /// A missing drop-off does not disable the button: tapping it shows what
+  /// is missing, which a greyed-out button never explains.
+  bool get _canSubmit => !_submitting && !_walletBlocks && !_quoting;
+
+  Future<void> _submit() async {
+    if (!_formKey.currentState!.validate()) return;
+    final dropoff = _dropoff;
+    if (dropoff == null) {
+      _snack('Set the drop-off: search for it, or move the map to it.');
+      _dropoffFocus.requestFocus();
       return;
     }
-    final dest = _destination!;
     final phone = EthiopianPhoneNumber.tryNormalize(_phoneController.text);
     if (phone == null) return;
 
-    final draft = StreetPickupDraft(
-      customerPhone: phone,
-      deliveryLocation: _addressController.text.trim(),
-      deliveryLatitude: dest.latitude,
-      deliveryLongitude: dest.longitude,
-    );
+    final dropoffText = _dropoffController.text.trim();
+    final pickup = _pickup;
+    final pickupText = _pickupIsMyLocation
+        ? (pickup?.label ?? 'Driver current location')
+        : _pickupController.text.trim();
 
-    final created = await Navigator.of(context).push<Map<String, dynamic>>(
-      MaterialPageRoute(
-        builder: (_) => StreetPickupConfirmPage(draft: draft),
-      ),
-    );
-    if (created != null && mounted) {
-      Navigator.of(context).pop(created);
+    setState(() => _submitting = true);
+    try {
+      final data = await _api.createStreetPickupOrder(
+        customerPhone: phone,
+        customerName: _nameController.text,
+        deliveryLocation: dropoffText.isNotEmpty ? dropoffText : dropoff.label,
+        deliveryLatitude: dropoff.position.latitude,
+        deliveryLongitude: dropoff.position.longitude,
+        pickupLocation: pickupText,
+        pickupLatitude: pickup?.position.latitude,
+        pickupLongitude: pickup?.position.longitude,
+        deliveryNotes: _notesController.text,
+        // Only used by the server if its pricing is switched off.
+        totalAmount: _quote?.price,
+        idempotencyKey: _idempotencyKey,
+        clientReference: _idempotencyKey,
+      );
+
+      final order = JsonParse.toMap(data['order']);
+      final orderId = JsonParse.toInt(order?['id'] ?? data['id']);
+      if (orderId == null) {
+        _snack('Order created. Pull to refresh the home screen.');
+        return;
+      }
+      await getIt<ActiveDeliveryCache>().saveDeliveryId(orderId);
+      if (!mounted) return;
+      if (JsonParse.toBool(data['delivery_code_sent'])) {
+        _snack(
+          'The customer was texted a 4-digit code. Ask for it at the drop-off.',
+        );
+      }
+      Navigator.of(context).pop(order ?? <String, dynamic>{'id': orderId});
+    } on AppException catch (e) {
+      if (!mounted) return;
+      _snack(_messageFor(e));
+      // A wallet refusal also refreshes the quote so the banner shows it.
+      if (_codeOf(e) == 'DRIVER_WALLET_INSUFFICIENT_FOR_COD') {
+        unawaited(_loadQuote());
+      }
+    } catch (e) {
+      if (!mounted) return;
+      // Same key on retry: the server returns the order it already made.
+      _snack(
+        e is TimeoutException
+            ? 'Request timed out. Tap Create again to retry safely.'
+            : 'Something went wrong. You can retry safely.',
+      );
+    } finally {
+      if (mounted) setState(() => _submitting = false);
     }
+  }
+
+  String? _codeOf(AppException e) {
+    final details = JsonParse.toMap(e.details);
+    final code = details?['code']?.toString();
+    return (code != null && code.isNotEmpty) ? code : e.code;
+  }
+
+  String _messageFor(AppException e) {
+    final details = JsonParse.toMap(e.details);
+    final errors = JsonParse.toMap(details?['errors']);
+    if (errors != null && errors.isNotEmpty) {
+      final first = errors.values.first;
+      if (first is List && first.isNotEmpty) return first.first.toString();
+      return first.toString();
+    }
+    switch (_codeOf(e)) {
+      case 'DRIVER_ACTIVE_JOB_CONFLICT':
+        return 'Finish or cancel your active job first.';
+      case 'PICKUP_SERVICE_AREA_UNAVAILABLE':
+        return 'The pickup is outside the area we serve.';
+    }
+    final message = details?['message']?.toString();
+    return (message != null && message.isNotEmpty) ? message : e.message;
+  }
+
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  // ── UI ──────────────────────────────────────────────────────────────
+
+  Set<Marker> get _markers {
+    final markers = <Marker>{};
+    // The point being edited is the centre pin; the other one is a marker.
+    final other = _active == StreetPickupPoint.pickup ? _dropoff : _pickup;
+    if (other != null) {
+      markers.add(Marker(
+        markerId: MarkerId(_active == StreetPickupPoint.pickup ? 'dropoff' : 'pickup'),
+        position: other.position,
+        icon: BitmapDescriptor.defaultMarkerWithHue(
+          _active == StreetPickupPoint.pickup
+              ? BitmapDescriptor.hueOrange
+              : BitmapDescriptor.hueGreen,
+        ),
+      ));
+    }
+    return markers;
+  }
+
+  Set<Polyline> get _line {
+    final a = _pickup;
+    final b = _dropoff;
+    if (a == null || b == null) return const {};
+    return {
+      Polyline(
+        polylineId: const PolylineId('trip'),
+        points: [a.position, b.position],
+        width: 3,
+        color: Colors.grey.shade600,
+        patterns: [PatternItem.dash(18), PatternItem.gap(10)],
+      ),
+    };
   }
 
   @override
   Widget build(BuildContext context) {
-    final mapTarget = _destination ?? _cameraTarget ?? _searchBias;
+    final activeColor =
+        _active == StreetPickupPoint.pickup ? _pickupColor : _dropoffColor;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Street pickup'),
+        title: const Text('New street pickup'),
         backgroundColor: Colors.orange.shade700,
         foregroundColor: Colors.white,
       ),
       body: Form(
         key: _formKey,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+          padding: const EdgeInsets.only(bottom: 32),
           children: [
-            TextFormField(
-              controller: _phoneController,
-              keyboardType: TextInputType.phone,
-              textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(
-                labelText: 'Customer phone',
-                hintText: '0911…',
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.phone_outlined),
-              ),
-              validator: EthiopianPhoneNumber.formValidator,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Delivery destination',
-              style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
+            _buildMap(activeColor),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildPointField(StreetPickupPoint.pickup),
+                  const SizedBox(height: 10),
+                  _buildPointField(StreetPickupPoint.dropoff),
+                  _buildSearchResults(),
+                  const SizedBox(height: 18),
+                  _sectionTitle('Customer'),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    controller: _phoneController,
+                    keyboardType: TextInputType.phone,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(
+                      labelText: 'Customer phone',
+                      hintText: '09… or +2519…',
+                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.phone_outlined),
+                    ),
+                    validator: EthiopianPhoneNumber.formValidator,
                   ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              _mapInteractive
-                  ? 'Adjust the map if needed — the pin marks the destination.'
-                  : 'Search “Where to?” and select a suggestion to unlock the map.',
-              style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _searchController,
-              textInputAction: TextInputAction.search,
-              decoration: InputDecoration(
-                labelText: 'Where to?',
-                hintText: 'Bole Atlas, Piazza…',
-                border: const OutlineInputBorder(),
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: _searchingPlaces || _resolvingPlace
-                    ? const Padding(
-                        padding: EdgeInsets.all(12),
-                        child: SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                      )
-                    : (_searchController.text.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear),
-                            onPressed: () {
-                              _searchController.clear();
-                              setState(() => _predictions = const []);
-                            },
-                          )
-                        : null),
-              ),
-            ),
-            if (_predictions.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Material(
-                elevation: 2,
-                borderRadius: BorderRadius.circular(10),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 220),
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    padding: EdgeInsets.zero,
-                    itemCount: _predictions.length,
-                    separatorBuilder: (_, __) => const Divider(height: 1),
-                    itemBuilder: (context, index) {
-                      final p = _predictions[index];
-                      return ListTile(
-                        dense: true,
-                        leading: Icon(
-                          Icons.place_outlined,
-                          color: Colors.orange.shade700,
-                        ),
-                        title: Text(
-                          p.mainText ?? p.description,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: p.secondaryText != null
-                            ? Text(
-                                p.secondaryText!,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              )
-                            : null,
-                        onTap: _resolvingPlace
-                            ? null
-                            : () => unawaited(_selectPrediction(p)),
-                      );
-                    },
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: _nameController,
+                    textCapitalization: TextCapitalization.words,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(
+                      labelText: 'Customer name (optional)',
+                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.person_outline),
+                    ),
                   ),
-                ),
-              ),
-            ],
-            const SizedBox(height: 12),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: SizedBox(
-                height: 320,
-                child: _loadingCamera || mapTarget == null
-                    ? const Center(child: CircularProgressIndicator())
-                    : Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          GoogleMap(
-                            key: ValueKey('street-pickup-map-$_mapSessionId'),
-                            initialCameraPosition: CameraPosition(
-                              target: mapTarget,
-                              zoom: 15,
-                            ),
-                            onMapCreated: (c) {
-                              _mapController = c;
-                              final dest = _destination;
-                              if (dest != null) {
-                                _programmaticCameraMove = true;
-                                unawaited(() async {
-                                  try {
-                                    await c.moveCamera(
-                                      CameraUpdate.newLatLngZoom(dest, 15),
-                                    );
-                                  } finally {
-                                    await Future<void>.delayed(
-                                      const Duration(milliseconds: 350),
-                                    );
-                                    _programmaticCameraMove = false;
-                                  }
-                                }());
-                              }
-                            },
-                            onCameraMove: _onCameraMove,
-                            onCameraIdle: _onCameraIdle,
-                            myLocationEnabled: true,
-                            myLocationButtonEnabled: _mapInteractive,
-                            zoomControlsEnabled: _mapInteractive,
-                            scrollGesturesEnabled: _mapInteractive,
-                            zoomGesturesEnabled: _mapInteractive,
-                            tiltGesturesEnabled: _mapInteractive,
-                            rotateGesturesEnabled: _mapInteractive,
-                            // Win gesture arena over the parent ListView so
-                            // pan / pinch-zoom work reliably inside the form.
-                            gestureRecognizers: _mapInteractive
-                                ? <Factory<OneSequenceGestureRecognizer>>{
-                                    Factory<OneSequenceGestureRecognizer>(
-                                      () => EagerGestureRecognizer(),
-                                    ),
-                                  }
-                                : const <Factory<
-                                    OneSequenceGestureRecognizer>>{},
-                          ),
-                          // Fixed center pin — destination is always the map center.
-                          IgnorePointer(
-                            child: Padding(
-                              padding: const EdgeInsets.only(bottom: 36),
-                              child: Icon(
-                                Icons.location_on,
-                                size: 44,
-                                color: Colors.orange.shade700,
-                                shadows: const [
-                                  Shadow(
-                                    blurRadius: 4,
-                                    color: Colors.black38,
-                                    offset: Offset(0, 2),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          if (!_mapInteractive)
-                            Positioned.fill(
-                              child: IgnorePointer(
-                                child: ColoredBox(
-                                  color: Colors.black.withOpacity(0.35),
-                                  child: Center(
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 24,
-                                      ),
-                                      child: Text(
-                                        'Search and select a destination to use the map',
-                                        textAlign: TextAlign.center,
-                                        style: TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w600,
-                                          shadows: const [
-                                            Shadow(
-                                              blurRadius: 4,
-                                              color: Colors.black54,
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    controller: _notesController,
+                    maxLines: 2,
+                    maxLength: 500,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: const InputDecoration(
+                      labelText: 'Notes for the drop-off (optional)',
+                      hintText: 'Gate colour, floor, who receives it…',
+                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.sticky_note_2_outlined),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _buildQuote(),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    height: 52,
+                    child: ElevatedButton(
+                      onPressed: _canSubmit ? _submit : null,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.orange.shade700,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
                       ),
-              ),
-            ),
-            if (_geocoding) ...[
-              const SizedBox(height: 8),
-              const LinearProgressIndicator(minHeight: 2),
-            ],
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: _addressController,
-              textInputAction: TextInputAction.next,
-              maxLines: 2,
-              decoration: const InputDecoration(
-                labelText: 'Delivery address',
-                hintText: 'Bole Atlas, Addis Ababa',
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.place_outlined),
-              ),
-              validator: (v) {
-                if (v == null || v.trim().isEmpty) {
-                  return 'Enter the delivery address';
-                }
-                return null;
-              },
-            ),
-            const SizedBox(height: 24),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: _continueToConfirm,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.orange.shade700,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+                      child: _submitting
+                          ? const SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.5,
+                                color: Colors.white,
+                              ),
+                            )
+                          : Text(
+                              _quote != null
+                                  ? 'Create order · ${AppCurrency.format(_quote!.price, currency: _quote!.currency)}'
+                                  : 'Create order',
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                    ),
                   ),
-                ),
-                child: const Text('Review & confirm'),
+                ],
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildMap(Color activeColor) {
+    final target = _cameraTarget;
+    return SizedBox(
+      height: 300,
+      child: _loadingStart || target == null
+          ? const Center(child: CircularProgressIndicator())
+          : Stack(
+              alignment: Alignment.center,
+              children: [
+                GoogleMap(
+                  initialCameraPosition: CameraPosition(target: target, zoom: 16),
+                  onMapCreated: (c) => _map = c,
+                  onCameraMoveStarted: () {
+                    if (!_programmaticMove) _userMovedMap = true;
+                  },
+                  onCameraMove: (pos) => _cameraTarget = pos.target,
+                  onCameraIdle: _onCameraIdle,
+                  markers: _markers,
+                  polylines: _line,
+                  myLocationEnabled: true,
+                  myLocationButtonEnabled: false,
+                  zoomControlsEnabled: false,
+                  mapToolbarEnabled: false,
+                  // Win the gesture arena over the scrolling page.
+                  gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+                    Factory<OneSequenceGestureRecognizer>(
+                      () => EagerGestureRecognizer(),
+                    ),
+                  },
+                ),
+                IgnorePointer(
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 40),
+                    child: Icon(
+                      _active == StreetPickupPoint.pickup
+                          ? Icons.trip_origin
+                          : Icons.location_on,
+                      size: _active == StreetPickupPoint.pickup ? 30 : 46,
+                      color: activeColor,
+                      shadows: const [
+                        Shadow(blurRadius: 4, color: Colors.black38, offset: Offset(0, 2)),
+                      ],
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 10,
+                  left: 10,
+                  right: 10,
+                  child: Center(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.92),
+                        borderRadius: BorderRadius.circular(20),
+                        boxShadow: const [BoxShadow(blurRadius: 4, color: Colors.black12)],
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        child: Text(
+                          _active == StreetPickupPoint.pickup
+                              ? 'Move the map to set the PICKUP'
+                              : 'Move the map to set the DROP-OFF',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: activeColor,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  right: 10,
+                  bottom: 10,
+                  child: FloatingActionButton.small(
+                    heroTag: 'street-pickup-me',
+                    backgroundColor: Colors.white,
+                    foregroundColor: Colors.black87,
+                    tooltip: 'Use my location for the pickup',
+                    onPressed: _useMyLocationForPickup,
+                    child: const Icon(Icons.my_location),
+                  ),
+                ),
+                if (_resolvingAddress)
+                  const Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: LinearProgressIndicator(minHeight: 2),
+                  ),
+              ],
+            ),
+    );
+  }
+
+  Widget _buildPointField(StreetPickupPoint p) {
+    final isPickup = p == StreetPickupPoint.pickup;
+    final active = _active == p;
+    final color = isPickup ? _pickupColor : _dropoffColor;
+    final stop = _stopFor(p);
+    return TextFormField(
+      controller: _controllerFor(p),
+      focusNode: isPickup ? _pickupFocus : _dropoffFocus,
+      textInputAction: TextInputAction.search,
+      onChanged: (text) => _onQueryChanged(p, text),
+      onTap: () => _activate(p, moveMap: true),
+      validator: (value) {
+        if (!isPickup && stop == null) {
+          return 'Search for the drop-off, or move the map to it';
+        }
+        return null;
+      },
+      decoration: InputDecoration(
+        labelText: isPickup ? 'Pickup' : 'Drop-off',
+        hintText: isPickup ? 'Where the item is collected' : 'Search an address or place',
+        border: const OutlineInputBorder(),
+        enabledBorder: OutlineInputBorder(
+          borderSide: BorderSide(
+            color: active ? color : Colors.grey.shade400,
+            width: active ? 2 : 1,
+          ),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderSide: BorderSide(color: color, width: 2),
+        ),
+        prefixIcon: Icon(
+          isPickup ? Icons.trip_origin : Icons.location_on,
+          color: color,
+        ),
+        suffixIcon: active && _searching
+            ? const Padding(
+                padding: EdgeInsets.all(12),
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              )
+            : (isPickup && !_pickupIsMyLocation
+                ? IconButton(
+                    tooltip: 'Use my location',
+                    icon: const Icon(Icons.my_location),
+                    onPressed: _useMyLocationForPickup,
+                  )
+                : (stop != null
+                    ? Icon(Icons.check_circle, color: color)
+                    : null)),
+        helperText: isPickup && _pickupIsMyLocation && stop != null && stop.label != 'My location'
+            ? stop.label
+            : null,
+        helperMaxLines: 2,
+      ),
+    );
+  }
+
+  Widget _buildSearchResults() {
+    if (_results.isEmpty && _searchError == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Material(
+        elevation: 2,
+        borderRadius: BorderRadius.circular(10),
+        clipBehavior: Clip.antiAlias,
+        child: _results.isEmpty
+            ? ListTile(
+                dense: true,
+                leading: Icon(Icons.info_outline, color: Colors.grey.shade600),
+                title: Text(_searchError!, style: const TextStyle(fontSize: 13)),
+              )
+            : Column(
+                children: [
+                  for (final place in _results.take(6)) ...[
+                    ListTile(
+                      dense: true,
+                      leading: Icon(
+                        Icons.place_outlined,
+                        color: _active == StreetPickupPoint.pickup
+                            ? _pickupColor
+                            : _dropoffColor,
+                      ),
+                      title: Text(
+                        place.name.isNotEmpty ? place.name : place.address,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: place.address.isNotEmpty && place.address != place.name
+                          ? Text(
+                              place.address,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            )
+                          : null,
+                      onTap: () => _choose(place),
+                    ),
+                    if (place != _results.take(6).last) const Divider(height: 1),
+                  ],
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _sectionTitle(String text) => Text(
+        text,
+        style: Theme.of(context)
+            .textTheme
+            .titleSmall
+            ?.copyWith(fontWeight: FontWeight.w700),
+      );
+
+  Widget _buildQuote() {
+    if (_dropoff == null) {
+      return _infoBox(
+        icon: Icons.touch_app_outlined,
+        color: Colors.grey.shade700,
+        text: 'Set the drop-off to see the price.',
+      );
+    }
+    if (_quoting) {
+      return _infoBox(
+        icon: Icons.hourglass_top,
+        color: Colors.grey.shade700,
+        text: 'Pricing the trip…',
+      );
+    }
+    if (_quoteError != null) {
+      return _infoBox(
+        icon: Icons.error_outline,
+        color: Colors.orange.shade900,
+        text: _quoteError!,
+        action: TextButton(onPressed: _loadQuote, child: const Text('Retry')),
+      );
+    }
+    final quote = _quote;
+    if (quote == null) return const SizedBox.shrink();
+    final wallet = quote.wallet;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: Colors.orange.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Colors.orange.withValues(alpha: 0.25)),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      AppCurrency.format(quote.price, currency: quote.currency),
+                      style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Cash on delivery · collected from the customer',
+                      style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                    ),
+                  ],
+                ),
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    '${quote.isApproximateRoute ? '≈ ' : ''}${quote.distanceKm.toStringAsFixed(1)} km',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  Text(
+                    '~${quote.durationMinutes} min',
+                    style: TextStyle(color: Colors.grey.shade700),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        if (wallet != null && !wallet.canCreate) ...[
+          const SizedBox(height: 8),
+          _infoBox(
+            icon: Icons.account_balance_wallet_outlined,
+            color: Colors.red.shade700,
+            text:
+                'Top up ${AppCurrency.format(wallet.deficit)} to take this cash order. '
+                'The platform fee is ${AppCurrency.format(wallet.requiredAmount)} and '
+                'your balance is ${AppCurrency.format(wallet.currentBalance)}.',
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _infoBox({
+    required IconData icon,
+    required Color color,
+    required String text,
+    Widget? action,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 20, color: color),
+          const SizedBox(width: 10),
+          Expanded(child: Text(text, style: TextStyle(color: color, fontSize: 13))),
+          if (action != null) action,
+        ],
       ),
     );
   }
