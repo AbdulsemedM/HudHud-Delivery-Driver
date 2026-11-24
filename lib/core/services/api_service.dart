@@ -50,6 +50,23 @@ import 'package:hudhud_delivery_driver/features/notifications/data/models/app_no
 enum RequestMethod { get, post, put, delete, patch }
 
 class ApiService {
+  /// Query values as strings. `Uri.replace(queryParameters:)` accepts only
+  /// String or Iterable<String> and throws on anything else, before any
+  /// request is sent: address search passed the map's lat/lng as doubles
+  /// and every search "failed" without reaching the server. Nulls are
+  /// dropped.
+  static Map<String, dynamic>? queryStrings(Map<String, dynamic>? params) {
+    if (params == null) return null;
+    final out = <String, dynamic>{};
+    params.forEach((key, value) {
+      if (value == null) return;
+      out[key] = value is Iterable
+          ? value.where((e) => e != null).map((e) => '$e').toList()
+          : '$value';
+    });
+    return out;
+  }
+
   static const String _accountStandingUnavailableMessage =
       'Account standing is temporarily unavailable. Pull to retry.';
   static const String _walletUnavailableMessage =
@@ -108,7 +125,7 @@ class ApiService {
   }) async {
     final stopwatch = Stopwatch()..start();
     final url = Uri.parse('${AppConfig.baseUrl}$endpoint').replace(
-      queryParameters: queryParams,
+      queryParameters: queryStrings(queryParams),
     );
 
     final headers = await _getHeaders();

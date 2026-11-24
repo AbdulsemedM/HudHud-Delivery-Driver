@@ -197,4 +197,41 @@ void main() {
 
     expect((jsonDecode(sent.body)['subject'] as String).length, 255);
   });
+
+  // Address search passed lat/lng as doubles; Uri.replace threw before the
+  // request left the phone, so riders always saw "Search is unavailable".
+  test('place search and reverse send numeric coordinates', () async {
+    final sent = <Uri>[];
+    final api = _api(MockClient((request) async {
+      sent.add(request.url);
+      if (request.url.path.endsWith('/reverse')) {
+        return _json(200, {
+          'success': true,
+          'data': {'name': 'Meskel Square', 'address': 'Meskel Square, Addis Ababa'},
+        });
+      }
+      return _json(200, {
+        'success': true,
+        'source': 'photon',
+        'data': [
+          {'name': 'Bole', 'address': 'Bole, Addis Ababa', 'lat': 8.98, 'lng': 38.83},
+        ],
+      });
+    }));
+
+    final results = await api.searchPlaces('bole', biasLatitude: 8.9975, biasLongitude: 38.82712);
+    expect(results.single.name, 'Bole');
+    expect(sent.last.queryParameters, {'q': 'bole', 'lat': '8.9975', 'lng': '38.82712'});
+
+    expect(await api.reversePlace(9.0105, 38.7613), 'Meskel Square, Addis Ababa');
+    expect(sent.last.queryParameters['lat'], '9.0105');
+  });
+
+  test('queryStrings stringifies values and drops nulls', () {
+    expect(ApiService.queryStrings(null), isNull);
+    expect(
+      ApiService.queryStrings({'a': 1, 'b': 2.5, 'c': true, 'd': null, 'e': [1, 2]}),
+      {'a': '1', 'b': '2.5', 'c': 'true', 'e': ['1', '2']},
+    );
+  });
 }
