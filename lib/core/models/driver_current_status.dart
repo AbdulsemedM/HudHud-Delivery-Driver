@@ -25,35 +25,48 @@ class DriverCurrentStatus {
   final Map<String, dynamic> raw;
 
   /// Active package job id — delivery service or commerce order (street pickup).
+  ///
+  /// A food / gift order is NOT a package job: current-status reports it as
+  /// `type: order` too, but it has its own screen and /driver/orders
+  /// lifecycle. Treating its id as a delivery id sent Arrive at Pickup to
+  /// /services/delivery/{order id} (ORD-HHD-09264648).
   int? get deliveryId {
+    final orderIsPackageJob = isStreetPickupOrder;
     // Only trust the job pointer when it carries an id; a typed job with no
     // id must not stop the fallbacks below from finding one.
     final jobId = activeJob?.id;
     if (jobId != null &&
         (activeJob?.type == ActiveJobType.delivery ||
-            activeJob?.type == ActiveJobType.order)) {
+            (activeJob?.type == ActiveJobType.order && orderIsPackageJob))) {
       return jobId;
     }
     final fromDelivery = JsonParse.toInt(delivery?['id']);
     if (fromDelivery != null) return fromDelivery;
-    final fromOrder = JsonParse.toInt(order?['id']);
-    if (fromOrder != null) return fromOrder;
-    final fromService = JsonParse.toInt(activeService?['id']);
-    if (fromService != null && _serviceIsOrder(activeService)) {
-      return fromService;
+    if (orderIsPackageJob) {
+      final fromOrder = JsonParse.toInt(order?['id']);
+      if (fromOrder != null) return fromOrder;
+      final fromService = JsonParse.toInt(activeService?['id']);
+      if (fromService != null && _serviceIsOrder(activeService)) {
+        return fromService;
+      }
     }
     final map = JsonParse.toMap(raw);
     if (map == null) return null;
     final data = JsonParse.toMap(map['data']) ?? map;
-    return JsonParse.toInt(data['delivery_id']) ??
+    final fromPointer = JsonParse.toInt(data['delivery_id']) ??
         JsonParse.toInt(data['current_delivery_id']) ??
-        JsonParse.toInt(data['order_id']) ??
-        JsonParse.toInt(data['current_order_id']) ??
         JsonParse.toInt(map['delivery_id']) ??
-        JsonParse.toInt(map['current_delivery_id']) ??
+        JsonParse.toInt(map['current_delivery_id']);
+    if (fromPointer != null || !orderIsPackageJob) return fromPointer;
+    return JsonParse.toInt(data['order_id']) ??
+        JsonParse.toInt(data['current_order_id']) ??
         JsonParse.toInt(map['order_id']) ??
         JsonParse.toInt(map['current_order_id']);
   }
+
+  /// The street-pickup order to show on the package card, or null. A food /
+  /// gift order in [order] is left out on purpose.
+  Map<String, dynamic>? get packageOrder => isStreetPickupOrder ? order : null;
 
   int? get rideId {
     if (activeJob?.type == ActiveJobType.ride) return activeJob?.id;

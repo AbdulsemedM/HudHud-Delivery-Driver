@@ -62,4 +62,50 @@ void main() {
     });
     expect(status.deliveryId, 95);
   });
+
+  // ORD-HHD-09264648: current-status reported a restaurant order as the
+  // active service. Its id became the parcel id, and Arrive at Pickup asked
+  // /services/delivery/{order id} -> "You are not authorized to view this
+  // delivery." A food / gift order is not a package job.
+  group('a food order is not a package job', () {
+    Map<String, dynamic> orderService(String serviceType, {String? reason}) => {
+          'active_service': {
+            'type': 'order',
+            'service_type': serviceType,
+            'data': {
+              'id': 9264,
+              'order_number': 'ORD-HHD-09264648',
+              'status': 'in_transit',
+              if (reason != null) 'reason_code': reason,
+            },
+          },
+        };
+
+    test('restaurant order: no delivery id, no package order', () {
+      final status = DriverCurrentStatus.fromJson(orderService('restaurant'));
+      expect(status.deliveryId, isNull);
+      expect(status.packageOrder, isNull);
+      expect(status.hasActiveDelivery, isFalse);
+    });
+
+    test('street pickup order is still the package job', () {
+      final status = DriverCurrentStatus.fromJson(
+        orderService('street_pickup', reason: 'street_pickup'),
+      );
+      expect(status.deliveryId, 9264);
+      expect(status.packageOrder, isNotNull);
+    });
+
+    test('a flat order_id only counts for a street pickup', () {
+      expect(
+        DriverCurrentStatus.fromJson({'order_id': 9264}).deliveryId,
+        isNull,
+      );
+      expect(
+        DriverCurrentStatus.fromJson({'delivery_id': 41, 'order_id': 9264})
+            .deliveryId,
+        41,
+      );
+    });
+  });
 }

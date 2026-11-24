@@ -954,7 +954,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
       final api = getIt<ApiService>();
       final status = await api.getDriverCurrentStatus();
       if (status.deliveryId == deliveryId) {
-        final stub = status.delivery ?? status.order;
+        final stub = status.delivery ?? status.packageOrder;
         if (stub != null && _isCancelledDeliveryMap(stub)) return false;
         return true;
       }
@@ -981,6 +981,11 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
       return;
     }
     if (!mounted || _activeDeliveryId != deliveryId) return;
+    // A food / gift order id that reached the parcel card (an older
+    // current-status, or this phone's cache): move it to its own screen
+    // instead of reporting it cancelled. It is still the rider's job.
+    if (await _handOffFoodOrder(deliveryId)) return;
+    if (!mounted || _activeDeliveryId != deliveryId) return;
     if (!await _confirmActiveDeliveryStillValid(deliveryId)) {
       if (mounted && _activeDeliveryId == deliveryId) {
         _clearActiveDelivery(cancelled: true);
@@ -1000,19 +1005,44 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
       if (!mounted || orders.isEmpty) return false;
       Map<String, dynamic>? match;
       for (final o in orders) {
+        // Street pickups only, even for [preferId]. Matching any order by id
+        // put a restaurant order (ORD-HHD-09264648) on the parcel card, whose
+        // Arrive at Pickup then called /services/delivery/{order id} and got
+        // another rider's parcel: "You are not authorized to view this
+        // delivery."
+        if (!_isStreetPickupDelivery(o)) continue;
         final id = _asInt(o['id']);
         if (preferId != null && id == preferId) {
           match = o;
           break;
         }
-        if (_isStreetPickupDelivery(o)) {
-          match ??= o;
-        }
+        match ??= o;
       }
       if (match == null) return false;
       final id = _asInt(match['id']);
       if (id == null) return false;
       return _applyDeliveryPayload(id, match);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// When [id] is one of this rider's food / gift orders, takes it off the
+  /// parcel card and opens it on the food order screen, which uses the
+  /// /driver/orders lifecycle (start → complete with the delivery code).
+  /// Returns false when it is not, or when the check itself failed.
+  Future<bool> _handOffFoodOrder(int id) async {
+    try {
+      final orders = await getIt<ApiService>().getActiveDriverOrders();
+      if (!mounted) return false;
+      final isFoodOrder = orders.any(
+        (o) => _asInt(o['id']) == id && !_isStreetPickupDelivery(o),
+      );
+      if (!isFoodOrder) return false;
+      _clearActiveDelivery();
+      await _refreshAssignedFoodOrders();
+      if (mounted) await _openAssignedFoodOrders();
+      return true;
     } catch (_) {
       return false;
     }
@@ -1774,7 +1804,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
         final status = await api.getDriverCurrentStatus();
         if (!mounted) return;
 
-        final stub = status.delivery ?? status.order;
+        final stub = status.delivery ?? status.packageOrder;
         if (stub != null && _isCancelledDeliveryMap(stub)) {
           _clearActiveDelivery(cancelled: true);
           return;
@@ -1823,9 +1853,9 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
             }
           });
           _stopAvailableRequestsPoll();
-          if (status.order != null || status.isStreetPickupOrder) {
-            final applied = status.order != null
-                ? _applyDeliveryPayload(deliveryId, status.order!)
+          if (status.packageOrder != null || status.isStreetPickupOrder) {
+            final applied = status.packageOrder != null
+                ? _applyDeliveryPayload(deliveryId, status.packageOrder!)
                 : await _tryApplyActiveOrder(deliveryId);
             if (applied) {
               if (mounted) setState(() => _isRestoringActiveDelivery = false);
