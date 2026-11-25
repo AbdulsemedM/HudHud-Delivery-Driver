@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:latlong2/latlong.dart' as latlong;
 import 'package:go_router/go_router.dart';
+import 'package:hudhud_delivery_driver/core/utils/vehicle_motion.dart';
 import 'package:hudhud_delivery_driver/core/auth/application_status_gate.dart';
 import 'package:hudhud_delivery_driver/core/constants/application_status.dart';
 import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
@@ -73,7 +74,7 @@ class DeliveryHomePage extends StatefulWidget {
 }
 
 class _DeliveryHomePageState extends State<DeliveryHomePage>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   bool _isOnline = false;
   bool _canWork = true;
   bool _isUpdatingAvailability = false;
@@ -97,6 +98,11 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
   String _walletCurrency = AppCurrency.code;
   String? _profilePictureUrl;
   latlong.LatLng? _userPosition;
+
+  /// Walks the rider's own marker between position reads instead of
+  /// teleporting it. See VehicleMotion for why it is linear and when it
+  /// snaps rather than sliding.
+  late final VehicleMotion _selfMotion;
 
   bool _hasActiveDelivery = false;
   int? _activeDeliveryId;
@@ -221,6 +227,12 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
   @override
   void initState() {
     super.initState();
+    _selfMotion = VehicleMotion(
+      vsync: this,
+      onChanged: () {
+        if (mounted) setState(() {});
+      },
+    );
     _pendingInitialDeliveryId = widget.initialDeliveryId;
     WidgetsBinding.instance.addObserver(this);
     _loadDeliveryGuyMarker();
@@ -292,6 +304,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
 
   @override
   void dispose() {
+    _selfMotion.dispose();
     WidgetsBinding.instance.removeObserver(this);
     getIt<NotificationService>().homeRefreshTick.removeListener(_onPushRefresh);
     getIt<DriverLocationHeartbeat>().removeListener(_onHeartbeat);
@@ -704,6 +717,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
     if (movedMeters < _minMoveMetersForMarker) return;
 
     setState(() => _userPosition = pos);
+    _driveSelfTo(pos.latitude, pos.longitude);
 
     if (!_hasActiveDelivery || movedMeters < _minMoveMetersForRoute) return;
     final now = DateTime.now();
@@ -1246,13 +1260,36 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
     }
   }
 
+  /// Hand a new position read to the rider's own marker.
+  ///
+  /// Reduced motion is honoured here rather than inside VehicleMotion,
+  /// because MediaQuery belongs to the widget. A rider who has asked their
+  /// phone to stop animating still gets a correct position: on a map the
+  /// position is the content, and the motion only ever existed to make the
+  /// gaps between reads legible.
+  void _driveSelfTo(double latitude, double longitude) {
+    final reduced = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    // VehicleMotion belongs to no map package - this app has both
+    // google_maps_flutter's LatLng and latlong2's in scope under the same
+    // name - so the conversion is explicit and happens here.
+    _selfMotion.moveTo(MotionPoint(latitude, longitude), animate: !reduced);
+  }
+
   Set<Marker> get _mapMarkers {
     final markers = <Marker>{};
     if (_userPosition != null) {
+      // The ANIMATED position, not the last one read: between reads those
+      // differ, and that difference is the whole point.
+      final animated = _selfMotion.position;
+      final at = animated != null
+          ? LatLng(animated.latitude, animated.longitude)
+          : LatLng(_userPosition!.latitude, _userPosition!.longitude);
       markers.add(
         Marker(
           markerId: const MarkerId('user'),
-          position: LatLng(_userPosition!.latitude, _userPosition!.longitude),
+          position: at,
+          rotation: _selfMotion.bearing,
+          flat: true,
           icon: _deliveryGuyIcon ??
               BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
           anchor: const Offset(0.5, 0.5),
@@ -1668,6 +1705,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
         _userPosition = position;
         _userMovedCamera = false;
       });
+      _driveSelfTo(position.latitude, position.longitude);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         if (_hasActiveDelivery) {
@@ -2244,6 +2282,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
       final position = await _locationService.getCurrentLocation();
       if (position != null && mounted) {
         setState(() => _userPosition = latlong.LatLng(position.latitude, position.longitude));
+        _driveSelfTo(position.latitude, position.longitude);
       }
       final lat = position?.latitude ?? 0.0;
       final lng = position?.longitude ?? 0.0;
