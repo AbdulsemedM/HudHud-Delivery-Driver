@@ -33,6 +33,9 @@ class DriverErrorMessages {
 
   /// Server code → translation key. Keys live in assets/lang/{en,ar}.json.
   static const Map<String, String> codeKeys = {
+    // nginx in front of the API refused the upload as too large (it
+    // answers before Laravel, so there is no JSON code - only the status).
+    '413': 'errors.upload_too_large',
     exchangeRateMissing: 'errors.exchange_rate_missing',
     cityMismatch: 'errors.city_mismatch',
     dispatchOfferRequired: 'errors.dispatch_offer_required',

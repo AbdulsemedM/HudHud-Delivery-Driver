@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:hudhud_delivery_driver/core/utils/image_upload_utils.dart';
 import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
 import 'package:hudhud_delivery_driver/core/models/delivery_otp.dart';
 import 'package:hudhud_delivery_driver/core/models/driver_food_order.dart';
@@ -107,6 +108,12 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
   bool _otpVerified = false;
   bool _verifyingOtp = false;
   bool _cashFallbackAllowed = true;
+
+  /// Street pickup: the rider chose "Receiver can't give the code?" and gave
+  /// this reason. Stands in for the code: the payment card shows, and the
+  /// slide submits with the reason (plus the photo) instead of a code.
+  String? _overrideReason;
+  bool get _overriding => _overrideReason != null;
 
   late List<TextEditingController> _otpControllers;
   late List<FocusNode> _otpFocusNodes;
@@ -365,10 +372,17 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
 
   String get _otpValue => _otpControllers.map((c) => c.text).join();
 
+  /// A street pickup's code is the ORDER handover code, texted to the
+  /// receiver. It is not checked by a separate verify call (the parcel OTP
+  /// endpoints know nothing about orders): the rider types it, and it goes
+  /// with the completion, where the server checks it.
+  bool get _streetCode => widget.isStreetPickup && widget.otpRequired;
+
   bool get _canComplete {
-    if (_submitting || _locked || _loading || _failing) return false;
+    if (_submitting || _loading || _failing) return false;
+    if (_locked && !_overriding) return false;
     if (_parcel?.deliveryPhotoMissing == true) return false;
-    if (widget.otpRequired && !_otpVerified) return false;
+    if (widget.otpRequired && !_otpVerified && !_overriding) return false;
     if (_requiresDropOffPayment && !_paymentConfirmed) return false;
     return true;
   }
@@ -448,7 +462,9 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
     if (otp != null) {
       _rebuildOtpFields(otp.digitLength);
       _attemptsRemaining ??= otp.attemptsRemaining;
-      _locked = otp.locked;
+      // Never unlock from here: this also runs after a payment sync, and the
+      // detail response does not report a lock the completion call found.
+      _locked = _locked || otp.locked;
       _supportRequired = otp.supportRequired;
       if (otp.verified) {
         _otpVerified = true;
@@ -529,7 +545,11 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
   }
 
   Future<void> _resendOtp() async {
-    if (_locked || _resending || _resendCooldownSeconds > 0) return;
+    if (_resending || _resendCooldownSeconds > 0) return;
+    // A new street pickup code resets the server's attempts, so it is the
+    // way out of a lock rather than something a lock should block.
+    if (_streetCode) return _sendStreetPickupCode();
+    if (_locked) return;
     setState(() => _resending = true);
     try {
       final res =
@@ -605,6 +625,19 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
       );
       return;
     }
+    if (_streetCode) {
+      FocusScope.of(context).unfocus();
+      setState(() {
+        _otpVerified = true;
+        _error = null;
+      });
+      if (_requiresDropOffPayment) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _scrollToPaymentSection();
+        });
+      }
+      return;
+    }
 
     setState(() {
       _verifyingOtp = true;
@@ -662,6 +695,118 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
     }
   }
 
+  /// Street pickup: text the receiver a (new) code. The response never
+  /// carries the digits.
+  Future<void> _sendStreetPickupCode() async {
+    setState(() => _resending = true);
+    try {
+      final res =
+          await getIt<ApiService>().requestDeliveryCode(widget.deliveryId);
+      if (!mounted) return;
+      setState(() {
+        // A new code resets the server's attempts.
+        _attemptsRemaining = null;
+        _locked = false;
+        _supportRequired = false;
+        _otpVerified = false;
+        _overrideReason = null;
+        _error = null;
+      });
+      _clearOtpFields();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res['message']?.toString() ??
+                'A new code was texted to the receiver.',
+          ),
+          backgroundColor: Colors.green,
+        ),
+      );
+      _startResendCooldown(60);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(DriverErrorMessages.message(e)),
+          backgroundColor: Colors.orange.shade800,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _resending = false);
+    }
+  }
+
+  /// The receiver cannot give the code (phone off, someone else takes it).
+  /// The server then needs a photo and a reason, and records the override.
+  Future<void> _completeWithoutCode() async {
+    if (_submitting) return;
+    final controller = TextEditingController();
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Finish without the code'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Say why the receiver could not give you the code. '
+              'You will also take a photo of the handover. This is recorded.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('street-pickup-unavailable-reason'),
+              controller: controller,
+              autofocus: true,
+              maxLength: 255,
+              decoration: const InputDecoration(
+                hintText: 'e.g. phone off, left with the guard',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Back'),
+          ),
+          TextButton(
+            key: const ValueKey('street-pickup-unavailable-confirm'),
+            onPressed: () => Navigator.of(context).pop(controller.text.trim()),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+    if (reason == null || reason.isEmpty || !mounted) return;
+    if (_proofPhoto == null) {
+      if (!await _takeProofPhoto() || !mounted) return;
+    }
+    setState(() {
+      _overrideReason = reason;
+      _error = null;
+    });
+    // Street pickups are usually paid at drop-off: the payment card only
+    // used to appear after a code, so this path stopped at "collect payment
+    // after OTP" with no card to collect on. Show it, and let the slide
+    // finish once payment is in.
+    if (_requiresDropOffPayment && !_paymentConfirmed) {
+      FocusScope.of(context).unfocus();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _scrollToPaymentSection();
+      });
+      return;
+    }
+    await _submitCompletion(unavailableReason: reason);
+  }
+
+  void _cancelOverride() {
+    setState(() {
+      _overrideReason = null;
+      _error = null;
+    });
+  }
+
   void _scrollToPaymentSection() {
     final ctx = _paymentSectionKey.currentContext;
     if (ctx != null) {
@@ -682,13 +827,16 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
     }
   }
 
-  Future<void> _submitCompletion() async {
+  Future<void> _submitCompletion({String? unavailableReason}) async {
+    unavailableReason ??= _overrideReason;
+    final overriding =
+        unavailableReason != null && unavailableReason.isNotEmpty;
     // The old guard blocked completion unless the app had a distance and a
     // duration to send. It no longer sends either - the backend measures the
     // trip from the GPS trail - so refusing to complete a delivered parcel
     // over a missing estimate would strand the courier for no reason.
 
-    if (widget.otpRequired && !_otpVerified) {
+    if (widget.otpRequired && !_otpVerified && !overriding) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Verify the recipient OTP before completing delivery.'),
@@ -702,7 +850,7 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'Collect and settle payment after OTP before completing delivery.',
+            'Collect and settle payment before completing delivery.',
           ),
           backgroundColor: Colors.orange,
         ),
@@ -742,6 +890,8 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
               completionAccuracy: position?['accuracy'] as double?,
               completionCapturedAt: position?['recorded_at'] as String?,
               proofPhoto: _proofPhoto,
+              otp: _streetCode && !overriding ? _otpValue : null,
+              customerUnavailableReason: overriding ? unavailableReason : null,
             )
           : await api.completeDeliveryRequest(
               deliveryId: widget.deliveryId,
@@ -779,9 +929,39 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
           _proofPhoto = null;
         });
         if (await _takeProofPhoto() && mounted) {
-          await _submitCompletion();
+          await _submitCompletion(unavailableReason: unavailableReason);
         }
         return;
+      }
+      // The order code was refused: reopen the entry with the reason, rather
+      // than a red snackbar and a screen that looks ready to complete.
+      if (_streetCode && !overriding) {
+        final kind = GiftDeliveryCode.classify(e, codeWasSent: true);
+        if (kind != null && kind != GiftDeliveryCodeError.proofRequired) {
+          setState(() {
+            _submitting = false;
+            _otpVerified = false;
+            switch (kind) {
+              case GiftDeliveryCodeError.locked:
+                _locked = true;
+                _error = 'Too many wrong codes. Finish without the code '
+                    '(photo and reason), or contact support.';
+                break;
+              case GiftDeliveryCodeError.invalid:
+                _attemptsRemaining =
+                    ((_attemptsRemaining ?? 5) - 1).clamp(0, 5).toInt();
+                _error = 'That code is not correct. Ask the receiver to '
+                    'check the SMS.';
+                break;
+              case GiftDeliveryCodeError.required:
+              case GiftDeliveryCodeError.proofRequired:
+                _error = 'No code was sent yet. Tap "Send code to receiver".';
+                break;
+            }
+          });
+          _clearOtpFields();
+          return;
+        }
       }
       final otpError =
           e is AppException ? DeliveryOtpError.fromException(e) : null;
@@ -834,8 +1014,12 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
     try {
       final picked = await ImagePicker().pickImage(
         source: ImageSource.camera,
-        maxWidth: 1920,
-        imageQuality: 85,
+        // Bounded on both sides: a proof photo, not a print.
+        // Over ~1 MB the API's front nginx answered 413 and the
+        // rider saw "Could not update the order".
+        maxWidth: 1280,
+        maxHeight: 1280,
+        imageQuality: 70,
       );
       if (picked == null || !mounted) {
         if (mounted) {
@@ -850,7 +1034,9 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
         }
         return false;
       }
-      setState(() => _proofPhoto = File(picked.path));
+      final photo = await compressProofPhoto(File(picked.path));
+      if (!mounted) return false;
+      setState(() => _proofPhoto = photo);
       return true;
     } catch (_) {
       if (!mounted) return false;
@@ -1141,7 +1327,8 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
                       const SizedBox(height: 24),
                       _buildOtpSection(),
                     ],
-                    if (_requiresDropOffPayment && _otpVerified) ...[
+                    if (_requiresDropOffPayment &&
+                        (_otpVerified || _overriding)) ...[
                       const SizedBox(height: 20),
                       KeyedSubtree(
                         key: _paymentSectionKey,
@@ -1182,7 +1369,10 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
                       ),
                       const SizedBox(height: 12),
                     ],
-                    if (widget.otpRequired && !_otpVerified && !_locked) ...[
+                    if (widget.otpRequired &&
+                        !_otpVerified &&
+                        !_locked &&
+                        !_overriding) ...[
                       SizedBox(
                         width: double.infinity,
                         height: 52,
@@ -1205,8 +1395,8 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
                                     color: Colors.white,
                                   ),
                                 )
-                              : const Text(
-                                  'Verify OTP',
+                              : Text(
+                                  _streetCode ? 'Use this code' : 'Verify OTP',
                                   style: TextStyle(
                                     fontSize: 16,
                                     fontWeight: FontWeight.w600,
@@ -1237,7 +1427,7 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
                       enabled: _canComplete,
                       loading: _submitting,
                       label: _requiresDropOffPayment &&
-                              _otpVerified &&
+                              (_otpVerified || _overriding) &&
                               !_paymentConfirmed
                           ? 'Slide after payment'
                           : 'Slide to complete delivery',
@@ -1351,6 +1541,36 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
   }
 
   Widget _buildOtpSection() {
+    if (_overriding) {
+      return Container(
+        key: const ValueKey('street-pickup-override-banner'),
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Colors.orange.shade50,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: Colors.orange.shade200),
+        ),
+        child: Column(
+          children: [
+            Text(
+              'Finishing without the code: $_overrideReason\n'
+              'Collect payment if due, then slide.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Colors.orange.shade900,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            TextButton(
+              onPressed: _submitting ? null : _cancelOverride,
+              child: const Text('Use the code instead'),
+            ),
+          ],
+        ),
+      );
+    }
     if (_otpVerified) {
       return Container(
         width: double.infinity,
@@ -1361,7 +1581,10 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
           border: Border.all(color: Colors.green.shade200),
         ),
         child: Text(
-          'OTP verified. Proceed to payment collection if required.',
+          _streetCode
+              ? 'Code entered - it is checked when you complete. '
+                  'Collect payment if due, then slide.'
+              : 'OTP verified. Proceed to payment collection if required.',
           textAlign: TextAlign.center,
           style: TextStyle(
             color: Colors.green.shade900,
@@ -1385,8 +1608,11 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
         ),
         const SizedBox(height: 8),
         Text(
-          'Ask the package recipient for the $_digitLength-digit code '
-          'after you have physically arrived at the drop-off location.',
+          _streetCode
+              ? 'Ask the receiver for the $_digitLength-digit code that was '
+                  'texted to them. Only once you are at the drop-off.'
+              : 'Ask the package recipient for the $_digitLength-digit code '
+                  'after you have physically arrived at the drop-off location.',
           textAlign: TextAlign.center,
           style: TextStyle(
             fontSize: 14,
@@ -1408,7 +1634,10 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
         if (_locked) ...[
           const SizedBox(height: 8),
           Text(
-            'OTP attempts are locked. Contact support for assistance.',
+            _streetCode
+                ? 'Too many wrong codes. Send a new code, or finish '
+                    'without the code.'
+                : 'OTP attempts are locked. Contact support for assistance.',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 13,
@@ -1478,7 +1707,7 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
         ),
         const SizedBox(height: 16),
         TextButton(
-          onPressed: (_locked ||
+          onPressed: ((_locked && !_streetCode) ||
                   _resending ||
                   _resendCooldownSeconds > 0 ||
                   _submitting)
@@ -1496,9 +1725,17 @@ class _DeliveryCompletionPageState extends State<DeliveryCompletionPage>
               : Text(
                   _resendCooldownSeconds > 0
                       ? 'Resend code in ${_resendCooldownSeconds}s'
-                      : 'Resend code to customer',
+                      : (_streetCode
+                          ? 'Send code to receiver'
+                          : 'Resend code to customer'),
                 ),
         ),
+        if (_streetCode)
+          TextButton(
+            key: const ValueKey('street-pickup-complete-without-code'),
+            onPressed: _submitting ? null : _completeWithoutCode,
+            child: const Text("Receiver can't give the code?"),
+          ),
       ],
     );
   }

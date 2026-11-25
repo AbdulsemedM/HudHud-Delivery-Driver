@@ -65,26 +65,42 @@ class DeliveryOtp {
     final nested = fromJson(map['otp']);
     if (nested != null) return nested;
 
-    if (map['otp_required'] == true || map['identity_verification_required'] == true) {
+    if (map['otp_required'] == true ||
+        map['identity_verification_required'] == true ||
+        _streetPickupCodeRequired(map)) {
       return DeliveryOtp(
         required: true,
         verified: map['otp_verified'] == true,
-        digitLength: JsonParse.toInt(map['otp_digit_length']) ?? defaultDigitLength,
+        // A street pickup's code is 4 digits; the API now says so, and older
+        // payloads that did not still must not show 6 boxes.
+        digitLength: JsonParse.toInt(map['otp_digit_length']) ??
+            (isStreetPickup(map) ? 4 : defaultDigitLength),
       );
     }
 
     return null;
   }
 
+  /// Street pickups use the order lifecycle (/driver/orders/{id}/...) and
+  /// the order handover code, not the parcel OTP endpoints.
+  static bool isStreetPickup(Map<String, dynamic> map) =>
+      map['is_street_pickup'] == true ||
+      map['service_type']?.toString() == 'street_pickup' ||
+      map['reason_code']?.toString() == 'street_pickup';
+
   static bool otpRequiredForDelivery(dynamic delivery) {
     final map = JsonParse.toMap(delivery);
     if (map == null) return false;
     if (map['identity_verification_required'] == true) return true;
     if (map['otp_required'] == true) return true;
+    if (_streetPickupCodeRequired(map)) return true;
     final otp = fromJson(map['otp']);
     return otp?.required == true && otp?.verified != true;
   }
 }
+
+bool _streetPickupCodeRequired(Map<String, dynamic> map) =>
+    DeliveryOtp.isStreetPickup(map) && map['delivery_otp_required'] == true;
 
 /// OTP SMS outcome on accept (`otp_delivery` block).
 class DeliveryOtpDeliveryResult {

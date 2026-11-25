@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'package:hudhud_delivery_driver/core/utils/image_upload_utils.dart';
 import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
 import 'package:hudhud_delivery_driver/core/models/parcel_extras.dart';
 import 'package:hudhud_delivery_driver/core/services/api_service.dart';
@@ -195,7 +196,11 @@ class _ParcelProofPhotoButtonState extends State<ParcelProofPhotoButton> {
     try {
       picked = await ImagePicker().pickImage(
         source: ImageSource.camera,
-        maxWidth: 1600,
+        // Bounded on both sides: a proof photo, not a print.
+        // Over ~1 MB the API's front nginx answered 413 and the
+        // rider saw "Could not update the order".
+        maxWidth: 1280,
+        maxHeight: 1280,
         imageQuality: 70,
       );
     } on PlatformException catch (e) {
@@ -220,7 +225,7 @@ class _ParcelProofPhotoButtonState extends State<ParcelProofPhotoButton> {
           await LocationService().getCurrentPositionDetails(highAccuracy: true);
       final res = await getIt<ApiService>().uploadParcelProof(
         deliveryId: widget.deliveryId,
-        file: File(picked.path),
+        file: await compressProofPhoto(File(picked.path)),
         kind: widget.kind,
         latitude: position?['latitude'] as double?,
         longitude: position?['longitude'] as double?,

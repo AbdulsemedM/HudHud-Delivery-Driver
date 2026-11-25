@@ -1,3 +1,4 @@
+import 'package:hudhud_delivery_driver/core/utils/app_currency.dart';
 import 'package:hudhud_delivery_driver/core/utils/json_parse.dart';
 
 /// One address from GET /driver/places/search (always has coordinates).
@@ -124,4 +125,23 @@ enum StreetPickupCancelReason {
 
   final String code;
   final String label;
+}
+
+/// What the rider sees about the money on a street pickup before the trip:
+/// "Collect ETB 120 at drop-off", or "Paid · ETB 120" once it is. Payment is
+/// taken at the drop-off like any parcel. Null when the payload says nothing.
+String? streetPickupPaymentLabel(Map<String, dynamic> delivery) {
+  final payment = JsonParse.toMap(delivery['payment']);
+  final amount = payment?['amount'] ??
+      delivery['total_amount'] ??
+      delivery['delivery_fee'];
+  final currency = AppCurrency.resolve(
+    (payment?['currency'] ?? delivery['currency'])?.toString(),
+  );
+  final amountValue = JsonParse.toDouble(amount);
+  final status = payment?['status']?.toString().toLowerCase() ?? '';
+  final paid = const {'completed', 'paid', 'settled'}.contains(status);
+  if (amountValue == null) return paid ? 'Paid' : null;
+  final money = AppCurrency.format(amountValue, currency: currency);
+  return paid ? 'Paid · $money' : 'Collect $money at drop-off';
 }

@@ -322,6 +322,7 @@
   "errors": {
     "_review_note": "v1.0.3 audit: rider-facing API error messages.",
     "generic": "Something went wrong. Please try again.",
+    "upload_too_large": "The photo is too large to send. Retake it and try again.",
     "network": "No connection. Check your internet and try again — it is safe to retry.",
     "timeout": "The server took too long to answer. Try again — it is safe to retry.",
     "server": "HudHud is having a problem right now. Please try again in a moment.",

@@ -1836,6 +1836,9 @@ class ApiService {
     double? pickupLatitude,
     double? pickupLongitude,
     String? customerName,
+    String? recipientPhone,
+    String? recipientName,
+    String? itemDescription,
     String? deliveryNotes,
     double? totalAmount,
     String paymentMethod = 'cash_on_delivery',
@@ -1843,6 +1846,16 @@ class ApiService {
   }) async {
     final body = <String, dynamic>{
       'customer_phone': customerPhone,
+      // Someone else receives it: the delivery code is texted to them.
+      if (recipientPhone != null && recipientPhone.trim().isNotEmpty)
+        'recipient_phone': recipientPhone.trim(),
+      if (recipientName != null && recipientName.trim().isNotEmpty)
+        'recipient_name': recipientName.trim(),
+      if (itemDescription != null && itemDescription.trim().isNotEmpty)
+        'item_description': itemDescription.trim(),
+      // This build has the receiver-code screen. Without this the server
+      // never puts the order under the street pickup code.
+      'supports_receiver_code': true,
       'delivery_location': deliveryLocation,
       'delivery_latitude': deliveryLatitude,
       'delivery_longitude': deliveryLongitude,
@@ -1910,10 +1923,41 @@ class ApiService {
   }
 
   /// Start a street-pickup / commerce order (POST /driver/orders/{id}/start).
-  Future<Map<String, dynamic>> startDriverOrderById(int orderId) async {
+  ///
+  /// [pickupPhoto]: the street-pickup item photo, sent as multipart
+  /// `pickup_photo`. The response's `pickup_photo_saved` says whether it
+  /// landed; the start itself never fails because of the photo.
+  Future<Map<String, dynamic>> startDriverOrderById(
+    int orderId, {
+    File? pickupPhoto,
+    double? latitude,
+    double? longitude,
+    bool itemConfirmed = false,
+  }) async {
+    if (pickupPhoto != null) {
+      final token = await _secureStorage.getToken();
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse(
+          '${AppConfig.baseUrl}${ApiConfig.driverOrderStartEndpoint(orderId)}',
+        ),
+      );
+      request.headers['Accept'] = 'application/json';
+      if (token != null) request.headers['Authorization'] = 'Bearer $token';
+      if (itemConfirmed) request.fields['item_confirmed'] = '1';
+      if (latitude != null) request.fields['latitude'] = '$latitude';
+      if (longitude != null) request.fields['longitude'] = '$longitude';
+      request.files.add(
+        await http.MultipartFile.fromPath('pickup_photo', pickupPhoto.path),
+      );
+      final res = await _sendMultipart(request);
+      return res == null
+          ? <String, dynamic>{}
+          : Map<String, dynamic>.from(res as Map);
+    }
     final res = await post(
       ApiConfig.driverOrderStartEndpoint(orderId),
-      body: <String, dynamic>{},
+      body: <String, dynamic>{if (itemConfirmed) 'item_confirmed': true},
     );
     return res == null
         ? <String, dynamic>{}
@@ -1938,8 +1982,15 @@ class ApiService {
     String? signatureData,
     List<String>? photos,
     File? proofPhoto,
+    String? customerUnavailableReason,
   }) async {
     final body = <String, dynamic>{};
+    // The receiver cannot give the code: the server then needs the photo and
+    // this reason instead, and records the override.
+    final reason = customerUnavailableReason?.trim();
+    if (reason != null && reason.isNotEmpty) {
+      body['customer_unavailable_reason'] = reason;
+    }
     if (actualDistance != null) body['actual_distance'] = actualDistance;
     if (actualDuration != null) body['actual_duration'] = actualDuration;
     if (otp != null && otp.isNotEmpty) {
@@ -1999,6 +2050,8 @@ class ApiService {
     final res = await post(
       ApiConfig.driverOrderCompleteEndpoint(orderId),
       body: body,
+      // The body can carry the receiver's delivery code.
+      logTraffic: false,
     );
     return res == null
         ? <String, dynamic>{}

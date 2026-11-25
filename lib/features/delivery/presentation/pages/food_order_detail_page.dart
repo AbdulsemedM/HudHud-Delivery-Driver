@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:hudhud_delivery_driver/core/utils/image_upload_utils.dart';
 import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
 import 'package:hudhud_delivery_driver/core/models/driver_food_order.dart';
 import 'package:hudhud_delivery_driver/core/services/api_service.dart';
@@ -334,11 +335,17 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
     try {
       final picked = await ImagePicker().pickImage(
         source: ImageSource.camera,
-        maxWidth: 1920,
-        imageQuality: 85,
+        // Bounded on both sides: a proof photo, not a print.
+        // Over ~1 MB the API's front nginx answered 413 and the
+        // rider saw "Could not update the order".
+        maxWidth: 1280,
+        maxHeight: 1280,
+        imageQuality: 70,
       );
       if (picked == null || !mounted) return;
-      setState(() => _proofPhoto = File(picked.path));
+      final photo = await compressProofPhoto(File(picked.path));
+      if (!mounted) return;
+      setState(() => _proofPhoto = photo);
     } catch (e) {
       if (!mounted) return;
       _snack('gift.photo_failed'.tr(), error: true);

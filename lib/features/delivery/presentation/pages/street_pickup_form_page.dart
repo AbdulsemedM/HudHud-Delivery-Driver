@@ -61,7 +61,14 @@ class _StreetPickupFormPageState extends State<StreetPickupFormPage> {
   final _formKey = GlobalKey<FormState>();
   final _phoneController = TextEditingController();
   final _nameController = TextEditingController();
+  final _receiverPhoneController = TextEditingController();
+  final _receiverNameController = TextEditingController();
   final _notesController = TextEditingController();
+  final _itemController = TextEditingController();
+
+  /// Someone other than the customer takes the item at the drop-off. Their
+  /// phone gets the delivery code, and the rider calls them on arrival.
+  bool _otherReceiver = false;
   final _pickupController = TextEditingController();
   final _dropoffController = TextEditingController();
   final _pickupFocus = FocusNode();
@@ -121,7 +128,10 @@ class _StreetPickupFormPageState extends State<StreetPickupFormPage> {
     for (final c in [
       _phoneController,
       _nameController,
+      _receiverPhoneController,
+      _receiverNameController,
       _notesController,
+      _itemController,
       _pickupController,
       _dropoffController,
     ]) {
@@ -401,6 +411,12 @@ class _StreetPickupFormPageState extends State<StreetPickupFormPage> {
     }
     final phone = EthiopianPhoneNumber.tryNormalize(_phoneController.text);
     if (phone == null) return;
+    String? receiverPhone;
+    if (_otherReceiver) {
+      receiverPhone =
+          EthiopianPhoneNumber.tryNormalize(_receiverPhoneController.text);
+      if (receiverPhone == null) return;
+    }
 
     final dropoffText = _dropoffController.text.trim();
     final pickup = _pickup;
@@ -413,6 +429,8 @@ class _StreetPickupFormPageState extends State<StreetPickupFormPage> {
       final data = await _api.createStreetPickupOrder(
         customerPhone: phone,
         customerName: _nameController.text,
+        recipientPhone: receiverPhone,
+        recipientName: _otherReceiver ? _receiverNameController.text : null,
         deliveryLocation: dropoffText.isNotEmpty ? dropoffText : dropoff.label,
         deliveryLatitude: dropoff.position.latitude,
         deliveryLongitude: dropoff.position.longitude,
@@ -420,6 +438,7 @@ class _StreetPickupFormPageState extends State<StreetPickupFormPage> {
         pickupLatitude: pickup?.position.latitude,
         pickupLongitude: pickup?.position.longitude,
         deliveryNotes: _notesController.text,
+        itemDescription: _itemController.text,
         // Only used by the server if its pricing is switched off.
         totalAmount: _quote?.price,
         idempotencyKey: _idempotencyKey,
@@ -435,8 +454,14 @@ class _StreetPickupFormPageState extends State<StreetPickupFormPage> {
       await getIt<ActiveDeliveryCache>().saveDeliveryId(orderId);
       if (!mounted) return;
       if (JsonParse.toBool(data['delivery_code_sent'])) {
+        // Worded from who the server sent it to, not from the switch: a
+        // receiver phone equal to the customer's is the customer.
+        final toReceiver =
+            data['delivery_code_sent_to']?.toString() == 'receiver';
         _snack(
-          'The customer was texted a 4-digit code. Ask for it at the drop-off.',
+          toReceiver
+              ? 'The receiver was sent a 4-digit code. Ask for it at the drop-off.'
+              : 'The customer was sent a 4-digit code. Ask for it at the drop-off.',
         );
       }
       Navigator.of(context).pop(order ?? <String, dynamic>{'id': orderId});
@@ -576,6 +601,64 @@ class _StreetPickupFormPageState extends State<StreetPickupFormPage> {
                       border: OutlineInputBorder(),
                       prefixIcon: Icon(Icons.person_outline),
                     ),
+                  ),
+                  SwitchListTile(
+                    key: const ValueKey('street-pickup-other-receiver'),
+                    contentPadding: EdgeInsets.zero,
+                    value: _otherReceiver,
+                    onChanged: (v) => setState(() => _otherReceiver = v),
+                    title: const Text('Someone else receives it'),
+                    subtitle: const Text(
+                      'If the order needs a delivery code, it goes to them.',
+                    ),
+                  ),
+                  if (_otherReceiver) ...[
+                    TextFormField(
+                      key: const ValueKey('street-pickup-receiver-phone'),
+                      controller: _receiverPhoneController,
+                      keyboardType: TextInputType.phone,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        labelText: 'Receiver phone',
+                        hintText: '09… or +2519…',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.phone_forwarded_outlined),
+                      ),
+                      validator: EthiopianPhoneNumber.formValidator,
+                    ),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      controller: _receiverNameController,
+                      textCapitalization: TextCapitalization.words,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        labelText: 'Receiver name (optional)',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.person_pin_outlined),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  _sectionTitle("What's in the package?"),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    key: const ValueKey('street-pickup-item'),
+                    controller: _itemController,
+                    maxLength: 300,
+                    textCapitalization: TextCapitalization.sentences,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(
+                      labelText: "What's in the package?",
+                      hintText: 'e.g. 2 pairs of shoes in a box, documents…',
+                      helperText: 'Not allowed: weapons, drugs, cash, '
+                          'flammables, live animals.',
+                      helperMaxLines: 2,
+                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.inventory_2_outlined),
+                    ),
+                    validator: (v) => (v ?? '').trim().length < 3
+                        ? "Say what's in the package"
+                        : null,
                   ),
                   const SizedBox(height: 10),
                   TextFormField(

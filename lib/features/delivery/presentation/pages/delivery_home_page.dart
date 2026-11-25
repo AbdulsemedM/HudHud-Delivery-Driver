@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart' as latlong;
 import 'package:go_router/go_router.dart';
+import 'package:hudhud_delivery_driver/core/utils/image_upload_utils.dart';
 import 'package:hudhud_delivery_driver/core/utils/vehicle_motion.dart';
 import 'package:hudhud_delivery_driver/core/auth/application_status_gate.dart';
 import 'package:hudhud_delivery_driver/core/constants/application_status.dart';
@@ -57,6 +60,7 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:firebase_messaging/firebase_messaging.dart' show RemoteMessage;
 import 'package:hudhud_delivery_driver/core/utils/driver_error_messages.dart';
 import 'package:hudhud_delivery_driver/core/models/street_pickup.dart';
+import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/item_check_dialog.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/street_pickup_cancel_sheet.dart';
 
 class DeliveryHomePage extends StatefulWidget {
@@ -1533,6 +1537,12 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
         if (amount.isNotEmpty) AppCurrency.format(amount, currency: currency),
       ].where((s) => s.isNotEmpty).join(' · ');
     }
+    // Street pickup: say what the rider has to do about the money before the
+    // trip starts (tester report). Payment is taken at the drop-off, like any
+    // parcel, so this reads "Collect … at drop-off" until it is paid.
+    if (_isStreetPickupDelivery(delivery)) {
+      paymentLabel = streetPickupPaymentLabel(delivery) ?? paymentLabel;
+    }
     final orderNumber = DeliveryReference.orderNumber(delivery);
     final packageDescription = DeliveryReference.description(delivery);
     final estimatedFare = DeliveryPricing.serverQuoteAmount(delivery) ??
@@ -2314,6 +2324,58 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
     }
   }
 
+  /// The street-pickup item photo. [cameraFailed] when the camera could not
+  /// open (no permission, broken camera), as opposed to the rider backing out.
+  Future<({File? photo, bool cameraFailed})> _takeStreetPickupPhoto() async {
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.camera,
+        // Bounded on both sides: a proof photo, not a print.
+        // Over ~1 MB the API's front nginx answered 413 and the
+        // rider saw "Could not update the order".
+        maxWidth: 1280,
+        maxHeight: 1280,
+        imageQuality: 70,
+      );
+      return (
+        photo: picked == null
+            ? null
+            : await compressProofPhoto(File(picked.path)),
+        cameraFailed: false,
+      );
+    } catch (_) {
+      return (photo: null, cameraFailed: true);
+    }
+  }
+
+  /// The camera would not open. The server starts a street pickup without
+  /// the photo, so the app must not be stricter and leave a rider holding a
+  /// parcel on a trip that cannot start.
+  Future<bool> _confirmStartWithoutPhoto() async {
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Camera did not open'),
+        content: const Text(
+          'Check the camera permission and try again, or start the trip '
+          'without the item photo.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Back'),
+          ),
+          TextButton(
+            key: const ValueKey('start-without-pickup-photo'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Start without photo'),
+          ),
+        ],
+      ),
+    );
+    return go == true;
+  }
+
   Future<void> _startDelivery() async {
     final jobId = _activeDeliveryId;
     if (jobId == null || _isStartingDelivery) return;
@@ -2337,16 +2399,54 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
           return;
         }
       }
+      // Every pickup: the rider confirms the item against its description
+      // and the prohibited list before the trip starts (tester report).
+      final itemConfirmed = await confirmItemCheck(
+        context,
+        description: _packageDescription,
+      );
+      if (!itemConfirmed || !mounted) return;
+      // Street pickup: a photo of the item before the trip (tester report:
+      // what was handed over, in what state). Camera only - a gallery
+      // picture proves nothing about this handover.
+      File? pickupPhoto;
+      if (_isStreetPickup) {
+        final shot = await _takeStreetPickupPhoto();
+        if (!mounted) return;
+        pickupPhoto = shot.photo;
+        if (shot.cameraFailed) {
+          if (!await _confirmStartWithoutPhoto() || !mounted) return;
+        } else if (pickupPhoto == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Take a photo of the item to start the trip.'),
+            ),
+          );
+          return;
+        }
+      }
       final api = getIt<ApiService>();
       final res = _isStreetPickup
-          ? await api.startDriverOrderById(id)
+          ? await api.startDriverOrderById(
+              id,
+              pickupPhoto: pickupPhoto,
+              latitude: _userPosition?.latitude,
+              longitude: _userPosition?.longitude,
+              itemConfirmed: true,
+            )
           : await _startWithPickupCash(api, id);
       if (res == null || !mounted) return;
       _applyNavigationFromPayload(res);
+      // The start never fails over the photo; say so when it did not land.
+      final photoLost = _isStreetPickup && res['pickup_photo_saved'] == false;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(res['message']?.toString() ?? 'Delivery started'),
-          backgroundColor: Colors.green,
+          content: Text(
+            photoLost
+                ? 'Trip started, but the item photo could not be saved.'
+                : res['message']?.toString() ?? 'Delivery started',
+          ),
+          backgroundColor: photoLost ? Colors.orange.shade800 : Colors.green,
         ),
       );
       if (_isStreetPickup) {
@@ -3684,7 +3784,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
                               )
                             : Text(
                                 _isStreetPickup
-                                    ? 'Start Delivery'
+                                    ? 'Photo & start'
                                     : 'Arrive at Pickup',
                               ),
                       ),

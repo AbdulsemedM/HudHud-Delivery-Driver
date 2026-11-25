@@ -79,6 +79,17 @@ void main() {
           'errors.too_many');
       expect(DriverErrorMessages.keyFor(BadRequestException('Readable text')), isNull);
     });
+
+    // nginx refused a proof photo as too large: the rider used to get
+    // "Could not update the order", which said nothing they could act on.
+    test('413 from the front proxy says the photo is too large', () {
+      expect(
+        DriverErrorMessages.keyFor(
+          ApiException('Request failed with status: 413', code: '413'),
+        ),
+        'errors.upload_too_large',
+      );
+    });
   });
 
   group('DriverErrorMessages.isRetryable', () {
