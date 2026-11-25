@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:hudhud_delivery_driver/features/calls/call_presenter.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart' as latlong;
@@ -147,6 +148,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
   static const double _minMoveMetersForRoute = 30;
   static const Duration _routeReloadMinInterval = Duration(seconds: 8);
   String? _customerName;
+  int? _customerUserId;
   String? _activeOrderNumber;
   String? _packageDescription;
   String? _senderPhone;
@@ -865,6 +867,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
       _routePoints = const [];
       _serverNavigation = null;
       _customerName = null;
+      _customerUserId = null;
       _activeOrderNumber = null;
       _packageDescription = null;
       _senderPhone = null;
@@ -1501,10 +1504,18 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
     );
     String? customerName;
     String? customerPhone;
+    // The customer's USER id, which is what /calls/initiate wants.
+    // PackageDelivery.user_id is a foreign key to users and the `customer`
+    // relation is a User, so this is the right id. Anything else produces
+    // NO_ACTIVE_JOB and no explanation.
+    int? customerUserId;
     if (customer is Map) {
       customerName = customer['name']?.toString();
       customerPhone = customer['phone']?.toString() ??
           customer['contact_phone']?.toString();
+      final rawId = customer['id'] ?? customer['user_id'];
+      final parsed = rawId is int ? rawId : int.tryParse('${rawId ?? ''}');
+      if (parsed != null && parsed > 0) customerUserId = parsed;
     }
     final senderPhone = _contactPhone(
       delivery,
@@ -1576,6 +1587,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
       _pickupLatLng = pickupLatLng;
       _dropoffLatLng = dropoffLatLng;
       _customerName = customerName;
+      _customerUserId = customerUserId;
       _activeOrderNumber = orderNumber;
       _packageDescription = packageDescription;
       _senderPhone = senderPhone;
@@ -3670,9 +3682,32 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
               ),
               if (_customerName != null && _customerName!.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                Text(
-                  _customerName!,
-                  style: TextStyle(fontSize: 13, color: Colors.white.withOpacity(0.95)),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _customerName!,
+                        style: TextStyle(fontSize: 13, color: Colors.white.withOpacity(0.95)),
+                      ),
+                    ),
+                    // IN-APP CALLING IS OFFERED ALONGSIDE THE PHONE NETWORK,
+                    // not instead of it. The number works today; in-app will
+                    // not carry a call on mobile data until a TURN relay is
+                    // running, and replacing a channel that works with one
+                    // that does not yet is a regression however much nicer
+                    // the new one is.
+                    if (_customerUserId != null)
+                      IconButton(
+                        key: const ValueKey('call-customer-in-app'),
+                        tooltip: 'Call in the app',
+                        icon: const Icon(Icons.wifi_calling_3_rounded, color: Colors.white),
+                        onPressed: () => startOutgoingCall(
+                          context,
+                          calleeId: _customerUserId!,
+                          displayName: _customerName,
+                        ),
+                      ),
+                  ],
                 ),
               ],
               if (_activeOrderNumber != null) ...[
