@@ -56,9 +56,14 @@ class FoodOrderDetailPage extends StatefulWidget {
     this.startOrder,
     this.completeOrder,
     this.requestDeliveryCode,
+    this.releaseOrder,
   });
 
   final DriverFoodOrder order;
+
+  /// Overridable for tests; default is [ApiService.cancelDriverOrderById]
+  /// (POST /driver/orders/{id}/cancel: the order goes back to dispatch).
+  final Future<Map<String, dynamic>> Function(int)? releaseOrder;
 
   /// Overridable for tests; default is [ApiService.startFoodOrder].
   final StartFoodOrder? startOrder;
@@ -86,6 +91,12 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
   bool _showCode = false;
   bool _codeLocked = false;
   String? _codeError;
+
+  /// Starts from `delivery_photo_required` and is switched on when the API
+  /// answers DELIVERY_PROOF_REQUIRED anyway (an older API that did not send
+  /// the flag, or the setting turned on mid-delivery). Without this the photo
+  /// row never appeared and "Mark delivered" failed silently on every tap.
+  bool _photoRequired = false;
 
   /// Wrong codes sent from this screen. The API does not return a remaining
   /// count, so "tries left" is counted here against its limit of 5.
@@ -117,6 +128,7 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
     // the rider has to ask for a code first.
     _showCode = _order.deliveryOtpRequired;
     _showPickupCode = _order.canStart && _order.pickupOtpRequired;
+    _photoRequired = _order.deliveryPhotoRequired;
     WidgetsBinding.instance.addObserver(this);
     if (getIt.isRegistered<NotificationService>()) {
       getIt<NotificationService>().homeRefreshTick.addListener(_onPush);
@@ -405,7 +417,7 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
 
     // Asked for here rather than refused by the server, so the rider is not
     // sent back to the start of the screen for a missing photo.
-    if (_order.deliveryPhotoRequired && _proofPhoto == null) {
+    if (_photoRequired && _proofPhoto == null) {
       await _capturePhoto();
       if (!mounted) return;
       if (_proofPhoto == null) {
@@ -454,7 +466,9 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
             break;
           case GiftDeliveryCodeError.proofRequired:
             // The photo is normally asked for before the request is sent;
-            // this covers the setting being switched on mid-delivery.
+            // this covers the setting being switched on mid-delivery, or an
+            // API that did not say so. Show the photo row from now on.
+            _photoRequired = true;
             _codeError = 'gift.photo_required'.tr();
             break;
           case null:
@@ -472,6 +486,65 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
           retry: DriverErrorMessages.isRetryable(e) ? () => _onComplete() : null,
         );
       }
+    }
+  }
+
+  /// Hand the order back to dispatch (POST /driver/orders/{id}/cancel). The
+  /// API accepts it before and after pickup and puts the order back to
+  /// ready_for_pickup for another rider, so after pickup the rider is told
+  /// to return the food to the restaurant first.
+  Future<void> _onRelease() async {
+    if (_busy) return;
+    final pickedUp = _order.canComplete;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('gift.release_title'.tr()),
+        content: Text(
+          pickedUp
+              ? 'gift.release_prompt_picked_up'.tr()
+              : 'gift.release_prompt'.tr(),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text('gift.release_cancel'.tr()),
+          ),
+          TextButton(
+            key: const ValueKey('food-order-release-confirm'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(
+              'gift.release_confirm'.tr(),
+              style: TextStyle(color: Colors.red.shade700),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    // _busy also keeps the assignment check from reading the release as
+    // "cancelled by ops".
+    setState(() => _busy = true);
+    try {
+      final release =
+          widget.releaseOrder ?? getIt<ApiService>().cancelDriverOrderById;
+      await release(_order.id);
+      if (!mounted) return;
+      _closing = true;
+      _assignmentTimer?.cancel();
+      _snack('gift.released'.tr());
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      if (await _closeIfNoLongerAssigned()) return;
+      if (!mounted) return;
+      _snack(
+        DriverErrorMessages.message(e, fallbackKey: 'gift.release_failed'),
+        error: true,
+        retry: DriverErrorMessages.isRetryable(e) ? _onRelease : null,
+      );
     }
   }
 
@@ -609,7 +682,7 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
                 busy: _busy,
                 onSubmit: _onComplete,
               ),
-            if (order.deliveryPhotoRequired) _proofRow(),
+            if (_photoRequired) _proofRow(),
             // The way out when the customer cannot show the code at all. It
             // still costs a photo and a reason, and the server records it.
             if (_codeIssued || order.isGift)
@@ -620,12 +693,38 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
               ),
           ]
           else if (order.canComplete) ...[
-            if (order.deliveryPhotoRequired) _proofRow(),
+            if (_photoRequired) _proofRow(),
+            // The code card shows its own error; without it, a refusal
+            // (e.g. "take a photo first") was set and never displayed.
+            if (_codeError != null)
+              Padding(
+                key: const ValueKey('food-order-complete-error'),
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(
+                  _codeError!,
+                  style: TextStyle(color: Colors.red.shade700, fontSize: 14),
+                ),
+              ),
             _ActionButton(
               key: const ValueKey('food-order-complete'),
               label: 'gift.complete'.tr(),
               busy: _busy,
               onPressed: _onComplete,
+            ),
+          ],
+          if (order.canStart || order.canComplete) ...[
+            const SizedBox(height: 8),
+            // The rider's way off an order they cannot finish. Before this
+            // there was none: the order stayed on the home screen for good.
+            Center(
+              child: TextButton(
+                key: const ValueKey('food-order-release'),
+                onPressed: _busy ? null : _onRelease,
+                child: Text(
+                  'gift.release_action'.tr(),
+                  style: TextStyle(color: Colors.grey.shade700),
+                ),
+              ),
             ),
           ],
         ],

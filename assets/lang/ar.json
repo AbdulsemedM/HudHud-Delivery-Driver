@@ -226,7 +226,15 @@
     "unavailable_prompt": "اذكر سبب عدم قراءة العميل للرمز. يتم تسجيل ذلك.",
     "unavailable_hint": "مثال: الهاتف مغلق، تُرك مع حارس المبنى",
     "unavailable_cancel": "رجوع",
-    "unavailable_confirm": "إتمام التسليم"
+    "unavailable_confirm": "إتمام التسليم",
+    "release_action": "لا تستطيع توصيل هذا الطلب؟ قم بإلغاء إسناده",
+    "release_title": "إلغاء إسناد هذا الطلب؟",
+    "release_prompt": "سيتم إزالة الطلب منك وعرضه على سائق آخر.",
+    "release_prompt_picked_up": "لقد استلمت هذا الطلب بالفعل. أعد الطعام إلى المطعم أولاً - سيتم إزالة الطلب منك وعرضه على سائق آخر.",
+    "release_cancel": "الاحتفاظ بالطلب",
+    "release_confirm": "إلغاء الإسناد",
+    "released": "تم إلغاء إسناد الطلب. لم يعد مسنداً إليك.",
+    "release_failed": "تعذر إلغاء إسناد الطلب. يرجى التواصل مع الدعم."
   },
   "dispatch_offer": {
     "_review_note": "Arabic dispatch-offer strings are a Phase 10 draft and need native review.",

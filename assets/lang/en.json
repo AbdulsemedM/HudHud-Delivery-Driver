@@ -225,7 +225,15 @@
     "unavailable_prompt": "Say why the customer could not read you the code. This is recorded.",
     "unavailable_hint": "e.g. phone off, left with the building guard",
     "unavailable_cancel": "Back",
-    "unavailable_confirm": "Finish delivery"
+    "unavailable_confirm": "Finish delivery",
+    "release_action": "Can't deliver this order? Release it",
+    "release_title": "Release this order?",
+    "release_prompt": "The order will be removed from you and offered to another rider.",
+    "release_prompt_picked_up": "You have already picked this order up. Return the food to the restaurant first - the order will be removed from you and offered to another rider.",
+    "release_cancel": "Keep order",
+    "release_confirm": "Release order",
+    "released": "Order released. It is no longer assigned to you.",
+    "release_failed": "Could not release the order. Please contact support."
   },
   "dispatch_offer": {
     "title": "New order offer",
