@@ -71,6 +71,13 @@
 		<string>fetch</string>
 		<string>remote-notification</string>
 		<string>location</string>
+		<!--
+		  A CALL MUST SURVIVE THE APP GOING TO THE BACKGROUND. Without this
+		  iOS suspends the app the moment the courier opens maps or the
+		  screen locks, and the call dies mid-sentence with no error on
+		  either end.
+		-->
+		<string>audio</string>
 	</array>
 </dict>
 </plist>
