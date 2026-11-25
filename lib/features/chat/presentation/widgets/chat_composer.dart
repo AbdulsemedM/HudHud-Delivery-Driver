@@ -6,11 +6,16 @@ class ChatComposer extends StatelessWidget {
     super.key,
     required this.controller,
     required this.onSend,
+    required this.onAttach,
     this.sending = false,
   });
 
   final TextEditingController controller;
   final VoidCallback onSend;
+
+  /// Opens the camera / gallery sheet. A courier at a locked gate needs to
+  /// show what they are looking at, and until now only the customer could.
+  final VoidCallback onAttach;
   final bool sending;
 
   @override
@@ -32,6 +37,12 @@ class ChatComposer extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
+            IconButton(
+              onPressed: sending ? null : onAttach,
+              icon: Icon(Icons.photo_camera_outlined,
+                  color: Colors.grey.shade700),
+              tooltip: 'chat.send_photo'.tr(),
+            ),
             Expanded(
               child: TextField(
                 controller: controller,

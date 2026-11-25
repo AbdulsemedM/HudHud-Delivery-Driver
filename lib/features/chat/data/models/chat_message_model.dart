@@ -1,3 +1,5 @@
+import 'package:hudhud_delivery_driver/features/chat/data/models/chat_attachment_model.dart';
+
 class ChatMessage {
   const ChatMessage({
     required this.id,
@@ -8,6 +10,7 @@ class ChatMessage {
     this.senderName,
     this.isMine = false,
     this.isPending = false,
+    this.attachments = const [],
   });
 
   final int? id;
@@ -18,6 +21,11 @@ class ChatMessage {
   final String? senderName;
   final bool isMine;
   final bool isPending;
+  final List<ChatAttachment> attachments;
+
+  /// A message with files and no words is still a message. Before
+  /// attachments were parsed this read as empty and drew nothing.
+  bool get isEmpty => text.trim().isEmpty && attachments.isEmpty;
 
   ChatMessage copyWith({
     int? id,
@@ -28,6 +36,7 @@ class ChatMessage {
     String? senderName,
     bool? isMine,
     bool? isPending,
+    List<ChatAttachment>? attachments,
   }) {
     return ChatMessage(
       id: id ?? this.id,
@@ -38,6 +47,7 @@ class ChatMessage {
       senderName: senderName ?? this.senderName,
       isMine: isMine ?? this.isMine,
       isPending: isPending ?? this.isPending,
+      attachments: attachments ?? this.attachments,
     );
   }
 
@@ -109,6 +119,9 @@ class ChatMessage {
       senderName: _parseSenderName(json),
       isMine: isMine,
       isPending: json['is_pending'] == true,
+      attachments: ChatAttachment.listFrom(
+        json['attachments'] ?? json['media'] ?? json['files'],
+      ),
     );
   }
 

@@ -3725,11 +3725,44 @@ class ApiService {
   }
 
   /// POST /api/chat/package-delivery/{id}/messages
-  Future<Map<String, dynamic>> sendDeliveryMessage(int deliveryId, String message) async {
-    final res = await post(
-      ApiConfig.chatPackageDeliveryMessages(deliveryId),
-      body: {'message': message, 'type': 'text'},
+  ///
+  /// With [attachments] this goes multipart. The API has accepted files on
+  /// this route all along - the customer app has been sending photos to
+  /// couriers who could not see them - and it validates `message` as
+  /// `required_without:attachments`, so a photo with no caption is a
+  /// complete message and must not be padded with placeholder text.
+  Future<Map<String, dynamic>> sendDeliveryMessage(
+    int deliveryId,
+    String message, {
+    List<File> attachments = const [],
+  }) async {
+    if (attachments.isEmpty) {
+      final res = await post(
+        ApiConfig.chatPackageDeliveryMessages(deliveryId),
+        body: {'message': message, 'type': 'text'},
+      );
+      return _mapResponse(res);
+    }
+
+    final token = await _secureStorage.getToken();
+    final request = http.MultipartRequest(
+      'POST',
+      Uri.parse(
+        '${AppConfig.baseUrl}${ApiConfig.chatPackageDeliveryMessages(deliveryId)}',
+      ),
     );
+    request.headers['Accept'] = 'application/json';
+    if (token != null) request.headers['Authorization'] = 'Bearer $token';
+    if (message.trim().isNotEmpty) {
+      request.fields['message'] = message.trim();
+    }
+    request.fields['type'] = 'image';
+    for (final file in attachments) {
+      request.files
+          .add(await http.MultipartFile.fromPath('attachments[]', file.path));
+    }
+
+    final res = await _sendMultipart(request);
     return _mapResponse(res);
   }
 

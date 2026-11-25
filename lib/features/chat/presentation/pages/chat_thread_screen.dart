@@ -5,6 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
 import 'package:hudhud_delivery_driver/core/services/api_service.dart';
 import 'package:hudhud_delivery_driver/core/utils/error_handler.dart';
+import 'dart:io';
+
+import 'package:image_picker/image_picker.dart';
+import 'package:hudhud_delivery_driver/features/chat/data/models/chat_attachment_model.dart';
 import 'package:hudhud_delivery_driver/features/chat/data/models/chat_conversation_model.dart';
 import 'package:hudhud_delivery_driver/features/chat/data/models/chat_message_model.dart';
 import 'package:hudhud_delivery_driver/features/chat/presentation/widgets/chat_composer.dart';
@@ -253,9 +257,53 @@ class _ChatThreadScreenState extends State<ChatThreadScreen>
     }
   }
 
-  Future<void> _sendMessage() async {
+  /// Camera or gallery, then send straight away.
+  ///
+  /// No caption step: a courier is usually standing at a gate with one hand
+  /// free, and the customer app does not ask for one either. A photo with no
+  /// words is a complete message - the API validates `message` as
+  /// `required_without:attachments`.
+  Future<void> _attachPhoto() async {
+    if (_sending || _hasLeft) return;
+
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: Text('chat.take_photo'.tr()),
+              onTap: () => Navigator.pop(sheetContext, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: Text('chat.choose_photo'.tr()),
+              onTap: () => Navigator.pop(sheetContext, ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null) return;
+
+    // Capped rather than sent raw: the API refuses anything over 20MB, and a
+    // modern phone camera clears that on a single frame. A refusal the
+    // courier cannot read is the same dead end as the blank bubble.
+    final picked = await ImagePicker().pickImage(
+      source: source,
+      imageQuality: 70,
+      maxWidth: 1600,
+    );
+    if (picked == null || !mounted) return;
+
+    await _sendMessage(attachment: File(picked.path));
+  }
+
+  Future<void> _sendMessage({File? attachment}) async {
     final text = _messageController.text.trim();
-    if (text.isEmpty || _sending || _hasLeft) return;
+    if ((text.isEmpty && attachment == null) || _sending || _hasLeft) return;
 
     final pending = ChatMessage(
       id: null,
@@ -263,6 +311,9 @@ class _ChatThreadScreenState extends State<ChatThreadScreen>
       isMine: true,
       isPending: true,
       createdAt: DateTime.now(),
+      attachments: attachment == null
+          ? const []
+          : [ChatAttachment(url: attachment.path, name: 'photo.jpg')],
     );
 
     setState(() {
@@ -278,7 +329,11 @@ class _ChatThreadScreenState extends State<ChatThreadScreen>
 
       if (widget.chatContext == ChatContext.delivery &&
           widget.deliveryId != null) {
-        res = await api.sendDeliveryMessage(widget.deliveryId!, text);
+        res = await api.sendDeliveryMessage(
+          widget.deliveryId!,
+          text,
+          attachments: attachment == null ? const [] : [attachment],
+        );
       } else if (_conversationId != null) {
         res = await api.sendConversationMessage(_conversationId!, text);
       } else {
@@ -450,6 +505,7 @@ class _ChatThreadScreenState extends State<ChatThreadScreen>
             ChatComposer(
               controller: _messageController,
               onSend: _sendMessage,
+              onAttach: _attachPhoto,
               sending: _sending,
             ),
         ],

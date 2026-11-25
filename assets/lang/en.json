@@ -87,7 +87,11 @@
     "load_failed": "Could not load this conversation. Please try again.",
     "loading": "Loading conversation...",
     "customer_left": "The customer has left this conversation.",
-    "rejoin": "Rejoin"
+    "rejoin": "Rejoin",
+    "send_photo": "Send a photo",
+    "take_photo": "Take a photo",
+    "choose_photo": "Choose from gallery",
+    "photo_unavailable": "This photo could not be loaded"
   },
   "notifications": {
     "title": "Notifications",
