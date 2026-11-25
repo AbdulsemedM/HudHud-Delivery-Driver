@@ -2,6 +2,8 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hudhud_delivery_driver/core/constants/user_type_constants.dart';
 import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
+import 'package:hudhud_delivery_driver/features/calls/call_presenter.dart';
+import 'package:hudhud_delivery_driver/features/calls/incoming_call_router.dart';
 import 'package:hudhud_delivery_driver/core/notifications/delivery_home_extra.dart';
 import 'package:hudhud_delivery_driver/core/notifications/job_offer_alert_sound_service.dart';
 import 'package:hudhud_delivery_driver/core/notifications/legacy_notification_mapper.dart';
@@ -24,6 +26,23 @@ class NotificationRouter {
   }
 
   Future<void> handleData(Map<String, dynamic> data) async {
+    /*
+     * A CALL COMES FIRST, AND IT IS NOT A NAVIGATION.
+     *
+     * Everything below opens a screen the courier asked for by tapping a
+     * notification. A ring is the opposite: it takes over the screen
+     * whether or not anyone tapped, and it expires. A customer who has
+     * given up before the banner is noticed is the failure mode.
+     *
+     * Checked first because a call payload carries a delivery context that
+     * would otherwise route it to the job screen.
+     */
+    final call = IncomingCallPush.fromData(data);
+    if (call != null) {
+      await presentIncomingCallFromPush(call);
+      return;
+    }
+
     final event = LegacyNotificationMapper.resolveEvent(data);
     final screen = data['screen']?.toString();
 
