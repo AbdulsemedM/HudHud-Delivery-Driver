@@ -102,6 +102,23 @@ class FcmLocalNotification {
     }
   }
 
+  /// Which tray entry a message's notification goes in, as (id, tag).
+  ///
+  /// When the app is in the background, a push with a `notification` block is
+  /// posted by Android itself, as id 0 under the push's Android `tag`, and then
+  /// [show] posted a second entry from the background handler: two entries,
+  /// and for a job offer two alarms. The server now names a tag on every
+  /// push, so posting under that same tag and id 0 REPLACES Android's entry
+  /// with ours (the one with the insistent alarm) instead of adding to it.
+  /// Without a tag (an older server) nothing changes.
+  static ({int id, String? tag}) trayTarget(RemoteMessage message, {int? id}) {
+    final tag = message.notification?.android?.tag?.trim();
+    if (tag != null && tag.isNotEmpty) {
+      return (id: id ?? 0, tag: tag);
+    }
+    return (id: id ?? message.hashCode, tag: null);
+  }
+
   /// Shows a tray notification. Returns false when the payload should stay silent.
   ///
   /// Backend should send data-only FCM payloads so this is the single tray path
@@ -141,8 +158,10 @@ class FcmLocalNotification {
       redacted is Map ? Map<String, dynamic>.from(redacted) : message.data,
     );
 
+    final target = trayTarget(message, id: id);
+
     await _plugin.show(
-      id ?? message.hashCode,
+      target.id,
       title,
       body,
       NotificationDetails(
@@ -166,6 +185,7 @@ class FcmLocalNotification {
                 additionalFlags: playSound
                     ? Int32List.fromList(const [_flagInsistent])
                     : null,
+                tag: target.tag,
               )
             : AndroidNotificationDetails(
                 channelId,
@@ -180,6 +200,7 @@ class FcmLocalNotification {
                         androidSoundResource,
                       )
                     : null,
+                tag: target.tag,
               ),
         iOS: DarwinNotificationDetails(
           presentAlert: true,
