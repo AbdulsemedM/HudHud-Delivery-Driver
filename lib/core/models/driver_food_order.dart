@@ -29,6 +29,7 @@ class DriverFoodOrder {
     this.isGift = false,
     this.contactName,
     this.contactPhone,
+    this.customerUserId,
     this.vendorName,
     this.pickupAddress,
     this.deliveryAddress,
@@ -57,6 +58,13 @@ class DriverFoodOrder {
   /// customer.
   final String? contactName;
   final String? contactPhone;
+
+  /// The ACCOUNT HOLDER's user id, which is what `/calls/initiate` wants.
+  ///
+  /// Deliberately not the gift recipient: CallEligibility pairs the order's
+  /// `user_id` with its `driver_id`, and a gift recipient is usually neither.
+  /// Calling them in the app is not possible, so a gift keeps the dialler.
+  final int? customerUserId;
   final String? vendorName;
   final String? pickupAddress;
   final String? deliveryAddress;
@@ -119,6 +127,7 @@ class DriverFoodOrder {
       isGift: isGift,
       contactName: contactName,
       contactPhone: contactPhone,
+      customerUserId: customerUserId,
       vendorName: vendorName,
       pickupAddress: pickupAddress,
       deliveryAddress: deliveryAddress,
@@ -164,6 +173,9 @@ class DriverFoodOrder {
       isGift: isGift,
       contactName: _text(contact?['name']),
       contactPhone: _text(contact?['phone']),
+      // From `customer`/`user`, never from `contact`: for a gift, `contact`
+      // is the recipient, whose id (if any) is not the order's user_id.
+      customerUserId: _positiveId(customer?['id'] ?? customer?['user_id']),
       vendorName: _text(vendor?['shop_name']) ??
           _text(vendor?['business_name']) ??
           _text(vendor?['name']),
@@ -196,6 +208,14 @@ class DriverFoodOrder {
     if (value is Map || value is List) return null;
     final s = value?.toString().trim();
     return s == null || s.isEmpty ? null : s;
+  }
+
+  /// A user id, or null. Zero and negatives are treated as absent: the API
+  /// has served `0` for an unset relation, and `calleeId: 0` reaches
+  /// `/calls/initiate` as a valid-looking request that can only 403.
+  static int? _positiveId(dynamic value) {
+    final id = JsonParse.toInt(value);
+    return (id != null && id > 0) ? id : null;
   }
 }
 

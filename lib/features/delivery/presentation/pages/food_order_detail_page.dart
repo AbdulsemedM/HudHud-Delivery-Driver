@@ -14,6 +14,7 @@ import 'package:hudhud_delivery_driver/core/utils/app_currency.dart';
 import 'package:hudhud_delivery_driver/core/utils/driver_error_messages.dart';
 import 'package:hudhud_delivery_driver/core/utils/error_handler.dart';
 import 'package:hudhud_delivery_driver/core/utils/phone_launcher.dart';
+import 'package:hudhud_delivery_driver/features/calls/call_presenter.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/gift_delivery_code_card.dart';
 
 typedef StartFoodOrder = Future<Map<String, dynamic>> Function(
@@ -555,7 +556,34 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
     }
   }
 
+  /*
+   * TAPPING CALL PLACES THE CALL, in the app, the same as on the parcel card.
+   *
+   * This screen used to go straight to PhoneLauncher, which does two things
+   * wrong on a food order: it is the one surface where the driver sees and
+   * dials the customer's real number, and it bypasses the call record, so a
+   * complaint about what was said on the phone has nothing behind it.
+   *
+   * A gift is the exception and keeps the dialler. The contact on a gift is
+   * the RECIPIENT, and CallEligibility pairs the order's user_id (the buyer)
+   * with the driver -- so an in-app call would reach the wrong person, or
+   * 403. Dialling the recipient is the only thing that actually works.
+   */
   Future<void> _call() async {
+    final calleeId = _order.customerUserId;
+    if (_order.isGift || calleeId == null) {
+      await _dial();
+      return;
+    }
+    await startOutgoingCall(
+      context,
+      calleeId: calleeId,
+      displayName: _order.contactName,
+    );
+  }
+
+  /// The phone network, as a deliberate second choice.
+  Future<void> _dial() async {
     final ok = await PhoneLauncher.call(_order.contactPhone);
     if (!ok) _snack('gift.no_phone'.tr(), error: true);
   }
@@ -601,6 +629,10 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
                 : 'gift.sms_customer'.tr(),
             onCall: _call,
             onSms: _sms,
+            // Only when Call is the in-app one: otherwise Call IS the
+            // dialler and a second button would do the same thing.
+            onCallOnPhone:
+                (!order.isGift && order.customerUserId != null) ? _dial : null,
           ),
           const SizedBox(height: 12),
           _InfoCard(
@@ -873,6 +905,7 @@ class _ContactCard extends StatelessWidget {
     required this.smsLabel,
     required this.onCall,
     required this.onSms,
+    this.onCallOnPhone,
   });
 
   final String label;
@@ -882,6 +915,10 @@ class _ContactCard extends StatelessWidget {
   final String smsLabel;
   final VoidCallback onCall;
   final VoidCallback onSms;
+
+  /// The dialler, when Call is the in-app one. Null means Call already is
+  /// the dialler and this button would be a duplicate.
+  final VoidCallback? onCallOnPhone;
 
   @override
   Widget build(BuildContext context) {
@@ -914,11 +951,25 @@ class _ContactCard extends StatelessWidget {
               Expanded(
                 child: OutlinedButton.icon(
                   key: const ValueKey('food-order-call'),
-                  onPressed: hasPhone ? onCall : null,
-                  icon: const Icon(Icons.call_outlined),
+                  // An in-app call needs no phone number, so a missing one
+                  // must not grey out Call. Only the dialler needs it.
+                  onPressed: (hasPhone || onCallOnPhone != null) ? onCall : null,
+                  icon: Icon(
+                    onCallOnPhone != null
+                        ? Icons.wifi_calling_3_rounded
+                        : Icons.call_outlined,
+                  ),
                   label: Text(callLabel),
                 ),
               ),
+              if (onCallOnPhone != null) ...[
+                const SizedBox(width: 10),
+                OutlinedButton(
+                  key: const ValueKey('food-order-call-on-phone'),
+                  onPressed: hasPhone ? onCallOnPhone : null,
+                  child: const Icon(Icons.call_outlined, size: 20),
+                ),
+              ],
               const SizedBox(width: 10),
               Expanded(
                 child: OutlinedButton.icon(
