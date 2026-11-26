@@ -220,6 +220,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # A patch run died with "No space left on device" -- not in the build,
+      # but in the RUNNER'S OWN diagnostic log, which is why the step had no
+      # log to read afterwards and the failure looked like nothing at all.
+      #
+      # A patch needs more room than a release: it builds the app AND pulls
+      # the released artifacts down to diff against. Only toolchains this
+      # build never touches are removed; the Android SDK and its NDK stay,
+      # because plugins with native code need them.
+      - name: Reclaim runner disk
+        run: |
+          set -uo pipefail
+          echo "--- before ---"; df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
+                      /usr/share/swift /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          echo "--- after ---"; df -h / | tail -1
+
       - name: Setup Shorebird
         uses: shorebirdtech/setup-shorebird@v1
         with:
@@ -492,6 +509,23 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # A patch run died with "No space left on device" -- not in the build,
+      # but in the RUNNER'S OWN diagnostic log, which is why the step had no
+      # log to read afterwards and the failure looked like nothing at all.
+      #
+      # A patch needs more room than a release: it builds the app AND pulls
+      # the released artifacts down to diff against. Only toolchains this
+      # build never touches are removed; the Android SDK and its NDK stay,
+      # because plugins with native code need them.
+      - name: Reclaim runner disk
+        run: |
+          set -uo pipefail
+          echo "--- before ---"; df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
+                      /usr/share/swift /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          echo "--- after ---"; df -h / | tail -1
 
       - name: Setup Shorebird
         uses: shorebirdtech/setup-shorebird@v1
