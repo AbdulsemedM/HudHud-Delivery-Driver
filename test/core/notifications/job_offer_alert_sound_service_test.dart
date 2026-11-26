@@ -50,6 +50,23 @@ void main() {
       );
     });
 
+    /// ProximityDispatchService sends `type` with no `event` key. The test
+    /// above passed while real "New delivery nearby" pushes never rang.
+    test('rings for the proximity offers exactly as the server sends them',
+        () {
+      for (final type in ['proximity_delivery_offer', 'proximity_ride_offer']) {
+        expect(
+          JobOfferAlertSoundService.shouldAlertForData({
+            'type': type,
+            'job_id': '42',
+            'title': 'New delivery nearby',
+          }),
+          isTrue,
+          reason: type,
+        );
+      }
+    });
+
     test('returns false for wallet_low', () {
       expect(
         JobOfferAlertSoundService.shouldAlertForData({

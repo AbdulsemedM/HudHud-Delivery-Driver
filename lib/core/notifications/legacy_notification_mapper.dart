@@ -98,6 +98,14 @@ class LegacyNotificationMapper {
     // alert for the one push a waiting rider must not miss.
     'available_order': NotificationEvents.availableOrder,
     'availableorder': NotificationEvents.availableOrder,
+    // Proximity dispatch ("New delivery nearby" / "New ride nearby").
+    // ProximityDispatchService sends these as `type` with no `event` key, so
+    // without these entries the offer resolved to no event, was not treated
+    // as a job offer, and drivers heard the soft chime instead of the alarm.
+    'proximity_delivery_offer': NotificationEvents.proximityDeliveryOffer,
+    'proximitydeliveryoffer': NotificationEvents.proximityDeliveryOffer,
+    'proximity_ride_offer': NotificationEvents.proximityRideOffer,
+    'proximityrideoffer': NotificationEvents.proximityRideOffer,
     'orderacceptednotification': NotificationEvents.jobAssigned,
     'orderpickedupnotification': NotificationEvents.pickupReminder,
     'orderdeliverednotification': 'delivery_completed',

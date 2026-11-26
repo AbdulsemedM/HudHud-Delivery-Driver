@@ -27,6 +27,7 @@ class NotificationEvents {
   static const availableOrder = 'available_order';
   static const nearbyJobAvailable = 'nearby_job_available';
   static const proximityDeliveryOffer = 'proximity_delivery_offer';
+  static const proximityRideOffer = 'proximity_ride_offer';
   static const acceptTimerWarning = 'accept_timer_warning';
   static const jobAssigned = 'job_assigned';
   static const customerCancelled = 'customer_cancelled';
@@ -85,6 +86,7 @@ class NotificationEvents {
       event == availableOrder ||
       event == nearbyJobAvailable ||
       event == proximityDeliveryOffer ||
+      event == proximityRideOffer ||
       event == acceptTimerWarning ||
       event == batchOpportunity;
 
