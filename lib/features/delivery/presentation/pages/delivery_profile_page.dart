@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import 'package:hudhud_delivery_driver/features/auth/presentation/widgets/biometric_login_toggle.dart';
+import 'package:hudhud_delivery_driver/features/auth/presentation/widgets/app_lock_toggle.dart';
 import 'package:hudhud_delivery_driver/core/auth/logout_helper.dart';
 import 'package:hudhud_delivery_driver/core/config/api_config.dart';
 import 'package:hudhud_delivery_driver/core/constants/job_status.dart';
@@ -245,7 +245,7 @@ class _DeliveryProfilePageState extends State<DeliveryProfilePage> {
               const SizedBox(height: 16),
               Card(
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                child: const BiometricLoginToggle(),
+                child: const AppLockToggle(),
               ),
               const SizedBox(height: 16),
               SizedBox(

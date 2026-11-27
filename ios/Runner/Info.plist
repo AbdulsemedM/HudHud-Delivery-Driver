@@ -58,7 +58,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>HudHud plays delivery alert sounds. The audio libraries used for those alerts may access the microphone as part of the iOS audio session. HudHud does not record your voice or conversations.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>HudHud uses Face ID or Touch ID to sign you in quickly with your saved credentials.</string>
+	<string>HudHud uses Face ID to unlock the app and confirm wallet payments when App lock is on.</string>
 	<key>GoogleMapsAPIKey</key>
 	<string>$(GOOGLE_MAPS_API_KEY)</string>
 	<key>LSApplicationQueriesSchemes</key>

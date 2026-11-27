@@ -7,6 +7,7 @@ import 'package:hudhud_delivery_driver/core/services/api_service.dart';
 import 'package:hudhud_delivery_driver/core/services/secure_storage_service.dart';
 import 'package:hudhud_delivery_driver/core/utils/error_handler.dart';
 import 'package:hudhud_delivery_driver/core/utils/payment_idempotency.dart';
+import 'package:hudhud_delivery_driver/core/widgets/payment_confirmation.dart';
 
 class WalletTransferPage extends StatefulWidget {
   const WalletTransferPage({
@@ -92,6 +93,8 @@ class _WalletTransferPageState extends State<WalletTransferPage> {
       _snack('wallet.invalid_amount'.tr(), error: true);
       return;
     }
+
+    if (!await confirmPaymentWithAppLock(context) || !mounted) return;
 
     setState(() => _submitting = true);
     try {

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
 import 'package:hudhud_delivery_driver/core/services/active_delivery_cache.dart';
+import 'package:hudhud_delivery_driver/core/services/app_lock_service.dart';
 import 'package:hudhud_delivery_driver/core/services/driver_location_heartbeat.dart';
 import 'package:hudhud_delivery_driver/core/services/notification_service.dart';
 import 'package:hudhud_delivery_driver/core/services/secure_storage_service.dart';
@@ -30,6 +31,13 @@ class LogoutHelper {
     } catch (_) {}
     await getIt<NotificationService>().teardown();
     await getIt<SecureStorageService>().clearSession();
+    // The app lock belongs to the signed-in person: whoever signs in next on
+    // this phone must not inherit it.
+    try {
+      if (getIt.isRegistered<AppLockService>()) {
+        await getIt<AppLockService>().setEnabled(false);
+      }
+    } catch (_) {}
   }
 
   /// Global handler for API 401 / Unauthenticated responses.

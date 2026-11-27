@@ -1,6 +1,7 @@
-// Password and biometric login are disabled in favour of passwordless SMS
-// sign-in; their handlers are kept so they can be restored. Remove this
-// ignore when they are either re-enabled or deleted.
+// Password login is disabled in favour of passwordless SMS sign-in; its
+// handlers are kept so it can be restored. Remove this ignore when it is
+// either re-enabled or deleted. (Biometric login was removed: biometrics now
+// guard the app itself via AppLockService.)
 // ignore_for_file: unused_element, unused_field, unused_import, prefer_final_fields
 
 import 'package:easy_localization/easy_localization.dart';
@@ -14,7 +15,7 @@ import 'package:hudhud_delivery_driver/core/constants/user_type_constants.dart';
 import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
 import 'package:hudhud_delivery_driver/core/routes/app_router.dart';
 import 'package:hudhud_delivery_driver/core/services/api_service.dart';
-import 'package:hudhud_delivery_driver/core/services/biometric_credential_service.dart';
+import 'package:hudhud_delivery_driver/core/services/app_lock_service.dart';
 import 'package:hudhud_delivery_driver/core/services/notification_service.dart';
 import 'package:hudhud_delivery_driver/core/services/phone_sign_in_service.dart';
 import 'package:hudhud_delivery_driver/core/services/secure_storage_service.dart';
@@ -38,96 +39,50 @@ class _LoginPageState extends State<LoginPage> {
   final _formKey = GlobalKey<FormState>();
   bool _isLoading = false;
   bool _rememberMe = false;
-  bool _showBiometric = false;
-  bool _prefersFaceIcon = false;
 
   /// Temporary: lets users reach the old email/password login while SMS
   /// sign-in rolls out. Remove together with the password form.
   bool _showPasswordLogin = false;
 
-  BiometricCredentialService get _bio => getIt<BiometricCredentialService>();
+  AppLockService get _appLock => getIt<AppLockService>();
 
   @override
   void initState() {
     super.initState();
-    _emailController.addListener(_refreshBiometricVisibility);
-    _loadRememberedCredentials();
+    _loadRememberedIdentifier();
   }
 
   @override
   void dispose() {
-    _emailController.removeListener(_refreshBiometricVisibility);
     _emailController.dispose();
     _passwordController.dispose();
     super.dispose();
   }
 
-  Future<void> _loadRememberedCredentials() async {
-    if (!await _bio.isRememberMeEnabled()) return;
-
-    if (await _bio.isDeviceSupported()) {
-      if (!mounted) return;
-      setState(() => _rememberMe = true);
-      await _refreshBiometricVisibility();
-      return;
-    }
-
-    final creds = await _bio.peekCredentials();
-    if (creds == null || !mounted) return;
+  /// Remember me pre-fills the email or phone only. A password is never
+  /// stored on the device.
+  Future<void> _loadRememberedIdentifier() async {
+    final remembered = await _appLock.rememberedIdentifier();
+    if (remembered == null || !mounted) return;
     setState(() {
       _rememberMe = true;
-      _emailController.text = creds.fieldType == 'phone'
-          ? EthiopianPhoneNumber.formatForDisplay(creds.identifier)
-          : creds.identifier;
-      _passwordController.text = creds.password;
+      _emailController.text = remembered.fieldType == 'phone'
+          ? EthiopianPhoneNumber.formatForDisplay(remembered.identifier)
+          : remembered.identifier;
     });
   }
 
-  Future<void> _refreshBiometricVisibility() async {
-    if (kIsWeb) {
-      if (mounted) setState(() => _showBiometric = false);
-      return;
-    }
-    if (!await _bio.hasEnabledSession()) {
-      if (mounted) setState(() => _showBiometric = false);
-      return;
-    }
-    final prefersFace = await _bio.prefersFaceIcon();
-    final identifier = _emailController.text.trim();
-    final show = identifier.isEmpty ||
-        await _bio.matchesStoredLoginIdentifier(identifier);
-    if (mounted) {
-      setState(() {
-        _showBiometric = show;
-        _prefersFaceIcon = prefersFace;
-      });
-    }
-  }
-
-  Future<void> _persistCredentialsAfterLogin({
+  Future<void> _persistRememberMe({
     required String identifier,
-    required String password,
     required bool rememberMe,
   }) async {
-    final fieldType = identifier.contains('@') ? 'email' : 'phone';
-
     if (rememberMe) {
-      if (await _bio.hasCredentialBlob()) {
-        final matches = await _bio.matchesStoredLoginIdentifier(
-          identifier,
-          fieldType: fieldType,
-        );
-        if (!matches) {
-          await _bio.clearSessionKeepOptOut();
-        }
-      }
-      await _bio.saveCredentials(identifier, password, fieldType);
-      await _bio.setRememberMeEnabled(true);
-      if (await _bio.isDeviceSupported()) {
-        await _bio.enableBiometricLogin();
-      }
+      await _appLock.rememberIdentifier(
+        identifier,
+        identifier.contains('@') ? 'email' : 'phone',
+      );
     } else {
-      await _bio.clearRememberedLogin();
+      await _appLock.forgetIdentifier();
     }
   }
 
@@ -175,69 +130,10 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
-  Future<void> _handleBiometricLogin() async {
-    if (_isLoading) return;
-
-    setState(() => _isLoading = true);
-    try {
-      if (!await _bio.isDeviceSupported()) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('auth.biometric_not_available'.tr())),
-          );
-        }
-        return;
-      }
-
-      final biometrics = await _bio.getAvailableBiometrics();
-      if (biometrics.isEmpty) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('auth.biometric_not_enrolled'.tr())),
-          );
-        }
-        return;
-      }
-
-      final authenticated = await _bio.authenticate(
-        localizedReason: 'auth.biometric_auth_reason'.tr(),
-      );
-      if (!authenticated) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('auth.biometric_login_failed'.tr())),
-          );
-        }
-        return;
-      }
-      if (!mounted) return;
-
-      final creds = await _bio.readCredentials();
-      if (creds == null) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('auth.biometric_login_failed'.tr())),
-          );
-        }
-        return;
-      }
-
-      await _performLogin(
-        identifier: creds.identifier,
-        password: creds.password,
-        rememberMe: await _bio.isRememberMeEnabled(),
-        fromBiometric: true,
-      );
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
   Future<void> _performLogin({
     required String identifier,
     required String password,
     required bool rememberMe,
-    bool fromBiometric = false,
   }) async {
     setState(() => _isLoading = true);
 
@@ -251,24 +147,13 @@ class _LoginPageState extends State<LoginPage> {
       );
 
       if (result['success'] == true) {
-        await _persistCredentialsAfterLogin(
+        await _persistRememberMe(
           identifier: identifier,
-          password: password,
           rememberMe: rememberMe,
         );
-        await _refreshBiometricVisibility();
 
         await _completeSignIn(result['data']);
       } else {
-        if (fromBiometric) {
-          await _bio.clearAll();
-          if (mounted) {
-            setState(() {
-              _rememberMe = false;
-              _showBiometric = false;
-            });
-          }
-        }
         // Show the backend’s safe structured error message.
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -296,7 +181,7 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
-  /// Shared post-login routing for password, biometric and phone sign-in.
+  /// Shared post-login routing for password and phone sign-in.
   /// [data] is the login payload: `{user, phone_enrollment_required?}`.
   Future<void> _completeSignIn(dynamic data) async {
     await getIt<NotificationService>().onUserAuthenticated();
@@ -765,39 +650,6 @@ class _LoginPageState extends State<LoginPage> {
                       textAlign: TextAlign.center,
                       style: AppTextStyles.bodySmall.copyWith(
                         color: AuthColors.hint,
-                      ),
-                    ),
-                  ],
-                  if (_showPasswordLogin && _showBiometric && !kIsWeb) ...[
-                    const SizedBox(height: 20),
-                    Row(
-                      children: [
-                        Expanded(child: Divider(color: Colors.grey.shade300)),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: Text(
-                            'auth.login_biometric_or_divider'.tr(),
-                            style: AppTextStyles.bodySmall.copyWith(
-                              color: AuthColors.hint,
-                            ),
-                          ),
-                        ),
-                        Expanded(child: Divider(color: Colors.grey.shade300)),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Semantics(
-                      label: 'auth.login_biometric_button_semantics'.tr(),
-                      button: true,
-                      child: IconButton(
-                        onPressed: _isLoading ? null : _handleBiometricLogin,
-                        iconSize: 48,
-                        icon: Icon(
-                          _prefersFaceIcon
-                              ? Icons.face_rounded
-                              : Icons.fingerprint,
-                          color: AuthColors.primary,
-                        ),
                       ),
                     ),
                   ],

@@ -14,6 +14,7 @@ import 'package:hudhud_delivery_driver/features/finance/presentation/pages/walle
 import 'package:hudhud_delivery_driver/features/finance/presentation/pages/wallet_transfer_page.dart';
 import 'package:hudhud_delivery_driver/features/finance/presentation/withdrawal_hold_notice.dart';
 import 'package:hudhud_delivery_driver/core/utils/driver_error_messages.dart';
+import 'package:hudhud_delivery_driver/core/widgets/payment_confirmation.dart';
 
 class WalletPage extends StatefulWidget {
   const WalletPage({super.key});
@@ -141,6 +142,8 @@ class _WalletPageState extends State<WalletPage> {
 
     final amount = double.tryParse(amountController.text.trim());
     if (amount == null || amount <= 0) return;
+
+    if (!await confirmPaymentWithAppLock(context) || !mounted) return;
 
     try {
       final res = await getIt<ApiService>().postWalletWithdraw(

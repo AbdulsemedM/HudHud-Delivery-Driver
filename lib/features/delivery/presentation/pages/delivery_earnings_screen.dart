@@ -13,6 +13,7 @@ import 'package:hudhud_delivery_driver/features/delivery/presentation/pages/week
 import 'package:hudhud_delivery_driver/features/finance/presentation/finance_display.dart';
 import 'package:hudhud_delivery_driver/features/finance/presentation/withdrawal_hold_notice.dart';
 import 'package:hudhud_delivery_driver/core/utils/driver_error_messages.dart';
+import 'package:hudhud_delivery_driver/core/widgets/payment_confirmation.dart';
 
 class DeliveryEarningsScreen extends StatefulWidget {
   const DeliveryEarningsScreen({super.key, this.navigationExtra});
@@ -110,6 +111,8 @@ class _DeliveryEarningsScreenState extends State<DeliveryEarningsScreen> {
 
     final amount = double.tryParse(amountController.text.trim());
     if (amount == null || amount <= 0) return;
+
+    if (!await confirmPaymentWithAppLock(context) || !mounted) return;
 
     try {
       final res =

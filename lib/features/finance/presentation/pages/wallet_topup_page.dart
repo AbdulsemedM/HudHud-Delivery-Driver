@@ -18,6 +18,7 @@ import 'package:hudhud_delivery_driver/core/utils/payment_idempotency.dart';
 import 'package:hudhud_delivery_driver/core/utils/payment_poller.dart';
 import 'package:hudhud_delivery_driver/features/payments/presentation/widgets/qpay_qr_sheet.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:hudhud_delivery_driver/core/widgets/payment_confirmation.dart';
 
 class WalletTopUpPage extends StatefulWidget {
   const WalletTopUpPage({
@@ -229,6 +230,9 @@ class _WalletTopUpPageState extends State<WalletTopUpPage>
       _startWalletPolling(_paymentId!);
       return;
     }
+
+    if (!mounted) return;
+    if (!await confirmPaymentWithAppLock(context) || !mounted) return;
 
     setState(() {
       _submitting = true;

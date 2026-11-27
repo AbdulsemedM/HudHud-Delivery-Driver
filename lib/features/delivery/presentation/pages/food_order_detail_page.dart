@@ -17,6 +17,7 @@ import 'package:hudhud_delivery_driver/core/utils/error_handler.dart';
 import 'package:hudhud_delivery_driver/core/utils/phone_launcher.dart';
 import 'package:hudhud_delivery_driver/features/calls/call_presenter.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/gift_delivery_code_card.dart';
+import 'package:hudhud_delivery_driver/core/widgets/payment_confirmation.dart';
 
 typedef StartFoodOrder = Future<Map<String, dynamic>> Function(
   int orderId, {
@@ -254,6 +255,8 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
   /// will tap again when the first tap seems to do nothing.
   Future<void> _onPayAtPickup() async {
     if (_busy) return;
+    // Money leaves the rider's wallet here.
+    if (!await confirmPaymentWithAppLock(context) || !mounted) return;
     setState(() => _busy = true);
     try {
       await getIt<ApiService>().payStoreAtPickup(_order.id);

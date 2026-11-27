@@ -9,11 +9,13 @@ import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
 import 'package:hudhud_delivery_driver/core/notifications/firebase_background_handler.dart';
 import 'package:hudhud_delivery_driver/core/routes/app_router.dart';
 import 'package:hudhud_delivery_driver/core/services/api_service.dart';
+import 'package:hudhud_delivery_driver/core/services/app_lock_service.dart';
 import 'package:hudhud_delivery_driver/core/services/client_error_reporter.dart';
 import 'package:hudhud_delivery_driver/core/services/food_offer_coordinator.dart';
 import 'package:hudhud_delivery_driver/core/services/notification_service.dart';
 import 'package:hudhud_delivery_driver/core/services/wallet_topup_recovery_service.dart';
 import 'package:hudhud_delivery_driver/core/utils/app_localizations.dart';
+import 'package:hudhud_delivery_driver/core/widgets/app_lock_gate.dart';
 import 'package:hudhud_delivery_driver/firebase_options.dart';
 import 'package:image_picker_android/image_picker_android.dart';
 import 'package:image_picker_platform_interface/image_picker_platform_interface.dart';
@@ -34,6 +36,8 @@ void main() async {
   await _initFirebase();
   await GoogleMapsApiKeyProvider.getApiKey();
   await setupServiceLocator();
+  // The old biometric login kept the user's password on the device; wipe it.
+  await getIt<AppLockService>().purgeLegacyBiometricLogin();
   ClientErrorReporter.instance.attach(
     api: getIt<ApiService>(),
     contextProvider: () => {
@@ -121,6 +125,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         ),
       ),
       routerConfig: AppRouter.router,
+      builder: (context, child) =>
+          AppLockGate(child: child ?? const SizedBox.shrink()),
     );
   }
 }

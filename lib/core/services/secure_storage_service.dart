@@ -271,7 +271,8 @@ class SecureStorageService {
     );
   }
 
-  // Clear session data only (preserves remember-me / biometric credential keys).
+  // Clear session data only (preserves the remembered email/phone and the
+  // app-lock flag, which LogoutHelper turns off itself).
   Future<void> clearSession() async {
     await deleteToken();
     await deleteRefreshToken();
