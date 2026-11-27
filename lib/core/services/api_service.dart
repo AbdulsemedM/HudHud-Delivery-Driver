@@ -2583,6 +2583,45 @@ class ApiService {
         : Map<String, dynamic>.from(res as Map);
   }
 
+  /// Pay the store at pickup (POST /api/driver/orders/:id/pickup-payment).
+  ///
+  /// The money leaves this rider's wallet and is held in the store's until the
+  /// delivery completes. Safe to repeat: the server keeps one settlement per
+  /// order, which matters because this app retries on a dropped connection.
+  ///
+  /// Returns the server's `data` map. On a balance that does not reach, the
+  /// API answers 422 and the thrown AppException carries the message to show.
+  Future<Map<String, dynamic>> payStoreAtPickup(int orderId) async {
+    final res = await post(
+      ApiConfig.driverOrderPickupPaymentEndpoint(orderId),
+      body: const <String, dynamic>{},
+    );
+    if (res is Map && res['data'] is Map) {
+      return Map<String, dynamic>.from(res['data'] as Map);
+    }
+    return <String, dynamic>{};
+  }
+
+  /// Ask for the return code (POST /api/driver/orders/:id/return-code).
+  ///
+  /// This one DOES return the digits, unlike the delivery handover code. The
+  /// rider reads them to the store and the STORE enters them, because the
+  /// reversal takes money out of the store's wallet and the party that loses
+  /// money has to be the one who acts.
+  ///
+  /// Traffic logging is off: the code authorises money leaving a wallet.
+  Future<Map<String, dynamic>> requestReturnCode(int orderId) async {
+    final res = await post(
+      ApiConfig.driverOrderReturnCodeEndpoint(orderId),
+      body: const <String, dynamic>{},
+      logTraffic: false,
+    );
+    if (res is Map && res['data'] is Map) {
+      return Map<String, dynamic>.from(res['data'] as Map);
+    }
+    return <String, dynamic>{};
+  }
+
   /// Delivered (POST /api/driver/orders/:id/complete).
   ///
   /// For a gift with `gifting.require_delivery_otp` on, [deliveryOtp] is the

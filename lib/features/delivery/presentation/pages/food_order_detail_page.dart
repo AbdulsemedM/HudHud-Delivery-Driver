@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
+import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/cod_pickup_actions.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:hudhud_delivery_driver/core/utils/image_upload_utils.dart';
 import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
@@ -236,6 +237,89 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
               ),
       ),
     );
+  }
+
+  String _pickupAmountLabel(DriverFoodOrder order) {
+    final currency = order.pickupPaymentCurrency.isEmpty
+        ? order.currency
+        : order.pickupPaymentCurrency;
+
+    return '${order.pickupPaymentAmount.toStringAsFixed(2)} $currency';
+  }
+
+  /// Pay the store, then collect.
+  ///
+  /// Safe to repeat — the server keeps one settlement per order — which
+  /// matters because this app retries on a dropped connection and a rider
+  /// will tap again when the first tap seems to do nothing.
+  Future<void> _onPayAtPickup() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await getIt<ApiService>().payStoreAtPickup(_order.id);
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _order = _order.markPickupPaid();
+      });
+      _snack('Paid to the store. Held until you deliver.');
+    } on AppException catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      // A balance that does not reach is not an error the rider caused, and
+      // the server's message already says what to do about it.
+      _snack(
+        DriverErrorMessages.message(e, fallbackKey: 'gift.action_failed'),
+        error: true,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _snack(
+        DriverErrorMessages.message(e, fallbackKey: 'gift.action_failed'),
+        error: true,
+      );
+    }
+  }
+
+  /// Ask for the return code and show it.
+  ///
+  /// There is deliberately no confirm step here: the STORE enters this code
+  /// in their own portal, because the reversal takes money out of their
+  /// wallet and the party that loses money has to be the one who acts.
+  Future<void> _onRequestReturnCode() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final data = await getIt<ApiService>().requestReturnCode(_order.id);
+      if (!mounted) return;
+      setState(() => _busy = false);
+      final code = (data['return_code'] ?? '').toString();
+      if (code.isEmpty) {
+        _snack('Could not get a return code for this order.', error: true);
+        return;
+      }
+      await ReturnCodeSheet.show(
+        context,
+        code: code,
+        amountLabel: _pickupAmountLabel(_order),
+        expiresAt: data['expires_at']?.toString(),
+      );
+    } on AppException catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _snack(
+        DriverErrorMessages.message(e, fallbackKey: 'gift.action_failed'),
+        error: true,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _snack(
+        DriverErrorMessages.message(e, fallbackKey: 'gift.action_failed'),
+        error: true,
+      );
+    }
   }
 
   Future<void> _onStart() async {
@@ -669,6 +753,19 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
             ],
           ),
           const SizedBox(height: 16),
+          // Cash paid at the counter, and the way back if the delivery
+          // fails. Shown from pickup right through to completion: a rider who
+          // has paid still needs the return action after the order moves to
+          // in_transit, because that is exactly when a delivery fails.
+          if (order.pickupPaymentRequired)
+            CodPickupActions(
+              key: const ValueKey('food-order-pickup-actions'),
+              amountLabel: _pickupAmountLabel(order),
+              paidAtPickup: order.pickupPaymentPaid,
+              busy: _busy,
+              onPayAtPickup: _onPayAtPickup,
+              onRequestReturnCode: _onRequestReturnCode,
+            ),
           if (order.canStart && order.waitingForFood) ...[
             _NoteStrip(
               key: const ValueKey('food-order-still-cooking'),

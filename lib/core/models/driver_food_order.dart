@@ -42,6 +42,10 @@ class DriverFoodOrder {
     this.deliveryOtpRequired = false,
     this.deliveryPhotoRequired = false,
     this.pickupOtpRequired = false,
+    this.pickupPaymentRequired = false,
+    this.pickupPaymentPaid = false,
+    this.pickupPaymentAmount = 0.0,
+    this.pickupPaymentCurrency = '',
     this.waitingForFood = false,
     this.requestedAt,
   });
@@ -89,6 +93,19 @@ class DriverFoodOrder {
   /// not checked at accept — start (pickup) needs the 4-digit `pickup_otp`.
   final bool pickupOtpRequired;
 
+  /// Does this rider owe the store money before they can collect?
+  ///
+  /// Decided by the server, not here: whether the pickup model is on at all
+  /// is a setting, and the amount is the store's net, which this app is never
+  /// otherwise shown.
+  final bool pickupPaymentRequired;
+
+  /// Already paid for this order. Swaps the pay button for the return action.
+  final bool pickupPaymentPaid;
+
+  final double pickupPaymentAmount;
+  final String pickupPaymentCurrency;
+
   /// Phase 10: assigned while the restaurant is still cooking (`preparing`).
   final bool waitingForFood;
 
@@ -118,6 +135,38 @@ class DriverFoodOrder {
       (nextAction == null && _inTransitStatuses.contains(status));
 
   /// Same order after a lifecycle step (e.g. `in_transit` after start).
+  /// The same order, now paid for at pickup.
+  ///
+  /// A copy rather than a mutation because this model is immutable
+  /// everywhere else, and a half-mutable model is how a screen ends up
+  /// showing one thing while the list behind it shows another.
+  DriverFoodOrder markPickupPaid() => DriverFoodOrder(
+        id: id,
+        orderNumber: orderNumber,
+        status: status,
+        nextAction: nextAction,
+        isGift: isGift,
+        contactName: contactName,
+        contactPhone: contactPhone,
+        customerUserId: customerUserId,
+        vendorName: vendorName,
+        pickupAddress: pickupAddress,
+        deliveryAddress: deliveryAddress,
+        deliveryNotes: deliveryNotes,
+        deliveryLatitude: deliveryLatitude,
+        deliveryLongitude: deliveryLongitude,
+        totalAmount: totalAmount,
+        currency: currency,
+        paymentMethod: paymentMethod,
+        deliveryOtpRequired: deliveryOtpRequired,
+        deliveryPhotoRequired: deliveryPhotoRequired,
+        pickupOtpRequired: pickupOtpRequired,
+        pickupPaymentRequired: pickupPaymentRequired,
+        pickupPaymentPaid: true,
+        pickupPaymentAmount: pickupPaymentAmount,
+        pickupPaymentCurrency: pickupPaymentCurrency,
+      );
+
   DriverFoodOrder withStatus(String newStatus, {String? newNextAction}) {
     return DriverFoodOrder(
       id: id,
@@ -139,6 +188,13 @@ class DriverFoodOrder {
       paymentMethod: paymentMethod,
       deliveryOtpRequired: deliveryOtpRequired,
       deliveryPhotoRequired: deliveryPhotoRequired,
+      // The pickup payment and whether it is paid both survive a status
+      // change: a rider who has paid still needs the return action after
+      // the order moves to in_transit.
+      pickupPaymentRequired: pickupPaymentRequired,
+      pickupPaymentPaid: pickupPaymentPaid,
+      pickupPaymentAmount: pickupPaymentAmount,
+      pickupPaymentCurrency: pickupPaymentCurrency,
       // Picked up: the pickup code is behind us.
       pickupOtpRequired:
           _beforePickupStatuses.contains(newStatus) && pickupOtpRequired,
@@ -191,6 +247,14 @@ class DriverFoodOrder {
       deliveryOtpRequired: JsonParse.toBool(map['delivery_otp_required']),
       deliveryPhotoRequired: JsonParse.toBool(map['delivery_photo_required']),
       pickupOtpRequired: JsonParse.toBool(map['pickup_otp_required']),
+      pickupPaymentRequired:
+          JsonParse.toBool((map['pickup_payment'] as Map?)?['required']),
+      pickupPaymentPaid:
+          JsonParse.toBool((map['pickup_payment'] as Map?)?['paid']),
+      pickupPaymentAmount:
+          JsonParse.toDouble((map['pickup_payment'] as Map?)?['amount']) ?? 0,
+      pickupPaymentCurrency:
+          ((map['pickup_payment'] as Map?)?['currency'] ?? '').toString(),
       waitingForFood: JsonParse.toBool(map['waiting_for_food']),
       requestedAt: RequestTime.of(map),
     );

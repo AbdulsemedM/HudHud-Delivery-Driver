@@ -141,6 +141,25 @@ class ApiConfig {
   static String driverOrderCompleteEndpoint(int orderId) =>
       '/driver/orders/$orderId/complete';
 
+  /// Pay the store for the goods, at pickup (POST).
+  ///
+  /// The money leaves the rider's own wallet and is HELD in the store's until
+  /// the delivery completes, so the rider cannot carry goods they could not
+  /// cover. A 422 means their balance does not reach — not that anything went
+  /// wrong.
+  static String driverOrderPickupPaymentEndpoint(int orderId) =>
+      '/driver/orders/$orderId/pickup-payment';
+
+  /// Ask for the return code when bringing goods back (POST).
+  ///
+  /// Unlike the delivery handover code, this response DOES contain the digits:
+  /// the rider reads them to the store, and the STORE types them in. The
+  /// direction is the security of it — the reversal takes money out of the
+  /// store's wallet, so the store has to be the one who acts, and a rider
+  /// cannot complete a return alone.
+  static String driverOrderReturnCodeEndpoint(int orderId) =>
+      '/driver/orders/$orderId/return-code';
+
   /// Ask the server for the customer's 4-digit handover code.
   ///
   /// The response deliberately does NOT contain the code: the customer reads
