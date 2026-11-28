@@ -136,6 +136,9 @@ class ApiConfig {
   // Phase 6 gift orders show the recipient as the contact and may need the
   // recipient's 4-digit delivery code on complete (`delivery_otp`).
   static const String driverActiveOrdersEndpoint = '/driver/orders/active';
+  /// [stop] is `pickup` or `dropoff`.
+  static String driverOrderArrivedEndpoint(int orderId, String stop) =>
+      '/driver/orders/$orderId/arrived-$stop';
   static String driverOrderStartEndpoint(int orderId) =>
       '/driver/orders/$orderId/start';
   static String driverOrderCompleteEndpoint(int orderId) =>

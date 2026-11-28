@@ -48,6 +48,11 @@ class DriverFoodOrder {
     this.pickupPaymentCurrency = '',
     this.waitingForFood = false,
     this.requestedAt,
+    this.pickupPhone,
+    this.pickupMapUrl,
+    this.dropoffMapUrl,
+    this.arrivedAtPickup = false,
+    this.arrivedAtDropoff = false,
   });
 
   final int id;
@@ -112,6 +117,18 @@ class DriverFoodOrder {
   /// When the customer placed the order (local time); null when not sent.
   final DateTime? requestedAt;
 
+  /// The restaurant / branch phone (`pickup_phone`).
+  final String? pickupPhone;
+
+  /// Google Maps directions to the restaurant and to the customer
+  /// (`navigation.pickup|dropoff.google_maps_url`).
+  final String? pickupMapUrl;
+  final String? dropoffMapUrl;
+
+  /// The rider said "I'm here" (`arrived_at_pickup_at` / `..._dropoff_at`).
+  final bool arrivedAtPickup;
+  final bool arrivedAtDropoff;
+
   /// Assigned before pickup (system dispatch / ops): still with the restaurant.
   static const Set<String> _beforePickupStatuses = {
     'accepted',
@@ -165,6 +182,48 @@ class DriverFoodOrder {
         pickupPaymentPaid: true,
         pickupPaymentAmount: pickupPaymentAmount,
         pickupPaymentCurrency: pickupPaymentCurrency,
+        waitingForFood: waitingForFood,
+        requestedAt: requestedAt,
+        pickupPhone: pickupPhone,
+        pickupMapUrl: pickupMapUrl,
+        dropoffMapUrl: dropoffMapUrl,
+        arrivedAtPickup: arrivedAtPickup,
+        arrivedAtDropoff: arrivedAtDropoff,
+      );
+
+  /// The same order after "I'm at the restaurant / customer".
+  DriverFoodOrder markArrived(String stop) => DriverFoodOrder(
+        id: id,
+        orderNumber: orderNumber,
+        status: status,
+        nextAction: nextAction,
+        isGift: isGift,
+        contactName: contactName,
+        contactPhone: contactPhone,
+        customerUserId: customerUserId,
+        vendorName: vendorName,
+        pickupAddress: pickupAddress,
+        deliveryAddress: deliveryAddress,
+        deliveryNotes: deliveryNotes,
+        deliveryLatitude: deliveryLatitude,
+        deliveryLongitude: deliveryLongitude,
+        totalAmount: totalAmount,
+        currency: currency,
+        paymentMethod: paymentMethod,
+        deliveryOtpRequired: deliveryOtpRequired,
+        deliveryPhotoRequired: deliveryPhotoRequired,
+        pickupOtpRequired: pickupOtpRequired,
+        pickupPaymentRequired: pickupPaymentRequired,
+        pickupPaymentPaid: pickupPaymentPaid,
+        pickupPaymentAmount: pickupPaymentAmount,
+        pickupPaymentCurrency: pickupPaymentCurrency,
+        waitingForFood: waitingForFood,
+        requestedAt: requestedAt,
+        pickupPhone: pickupPhone,
+        pickupMapUrl: pickupMapUrl,
+        dropoffMapUrl: dropoffMapUrl,
+        arrivedAtPickup: arrivedAtPickup || stop == 'pickup',
+        arrivedAtDropoff: arrivedAtDropoff || stop == 'dropoff',
       );
 
   DriverFoodOrder withStatus(String newStatus, {String? newNextAction}) {
@@ -200,6 +259,11 @@ class DriverFoodOrder {
           _beforePickupStatuses.contains(newStatus) && pickupOtpRequired,
       waitingForFood: newStatus == 'preparing' && waitingForFood,
       requestedAt: requestedAt,
+      pickupPhone: pickupPhone,
+      pickupMapUrl: pickupMapUrl,
+      dropoffMapUrl: dropoffMapUrl,
+      arrivedAtPickup: arrivedAtPickup,
+      arrivedAtDropoff: arrivedAtDropoff,
     );
   }
 
@@ -220,6 +284,7 @@ class DriverFoodOrder {
         JsonParse.toMap(map['customer']) ?? JsonParse.toMap(map['user']);
     final contact = isGift && recipient != null ? recipient : customer;
     final vendor = JsonParse.toMap(map['vendor']);
+    final navigation = JsonParse.toMap(map['navigation']);
 
     return DriverFoodOrder(
       id: id,
@@ -257,6 +322,13 @@ class DriverFoodOrder {
           ((map['pickup_payment'] as Map?)?['currency'] ?? '').toString(),
       waitingForFood: JsonParse.toBool(map['waiting_for_food']),
       requestedAt: RequestTime.of(map),
+      pickupPhone: _text(map['pickup_phone']),
+      pickupMapUrl:
+          _text(JsonParse.toMap(navigation?['pickup'])?['google_maps_url']),
+      dropoffMapUrl:
+          _text(JsonParse.toMap(navigation?['dropoff'])?['google_maps_url']),
+      arrivedAtPickup: _text(map['arrived_at_pickup_at']) != null,
+      arrivedAtDropoff: _text(map['arrived_at_dropoff_at']) != null,
     );
   }
 

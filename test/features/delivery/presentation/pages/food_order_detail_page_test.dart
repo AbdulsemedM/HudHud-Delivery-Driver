@@ -20,6 +20,7 @@ void main() {
     DriverFoodOrder order = inTransit,
     CompleteFoodOrder? completeOrder,
     Future<Map<String, dynamic>> Function(int)? releaseOrder,
+    Future<Map<String, dynamic>> Function(int, String)? arriveOrder,
   }) {
     return MaterialApp(
       home: Builder(
@@ -32,6 +33,7 @@ void main() {
                     order: order,
                     completeOrder: completeOrder,
                     releaseOrder: releaseOrder,
+                    arriveOrder: arriveOrder,
                   ),
                 ),
               ),
@@ -120,5 +122,60 @@ void main() {
 
     expect(calls, 0);
     expect(find.byType(FoodOrderDetailPage), findsOneWidget);
+  });
+
+  // Food delivery review, phase 3: directions, call the restaurant and the
+  // "I'm here" step for the stop the rider is heading to.
+  testWidgets('before pickup: directions and call go to the restaurant',
+      (tester) async {
+    final sent = <String>[];
+    final order = DriverFoodOrder.fromJson({
+      'id': 7,
+      'status': 'accepted',
+      'next_action': 'start',
+      'pickup_phone': '+251911000111',
+      'navigation': {
+        'pickup': {'google_maps_url': 'https://maps.example/pickup'},
+        'dropoff': {'google_maps_url': 'https://maps.example/dropoff'},
+      },
+    })!;
+    await open(
+      tester,
+      subject(
+        order: order,
+        arriveOrder: (id, stop) async {
+          sent.add('$id:$stop');
+          return {'success': true};
+        },
+      ),
+    );
+
+    expect(find.text('gift.navigate_restaurant'), findsOneWidget);
+    expect(find.text('gift.call_restaurant'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('food-order-arrived-pickup')));
+    await tester.pumpAndSettle();
+
+    expect(sent, ['7:pickup']);
+    expect(find.byKey(const ValueKey('food-order-arrived-pickup')), findsNothing);
+  });
+
+  testWidgets('after pickup: directions to the customer, no restaurant call',
+      (tester) async {
+    final order = DriverFoodOrder.fromJson({
+      'id': 8,
+      'status': 'in_transit',
+      'next_action': 'complete',
+      'pickup_phone': '+251911000111',
+      'arrived_at_dropoff_at': '2026-11-28T10:00:00Z',
+      'navigation': {
+        'dropoff': {'google_maps_url': 'https://maps.example/dropoff'},
+      },
+    })!;
+    await open(tester, subject(order: order));
+
+    expect(find.text('gift.navigate_customer'), findsOneWidget);
+    expect(find.text('gift.call_restaurant'), findsNothing);
+    // Already arrived: no second "I'm here".
+    expect(find.byKey(const ValueKey('food-order-arrived-dropoff')), findsNothing);
   });
 }

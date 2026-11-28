@@ -6,6 +6,7 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/cod_pickup_actions.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:hudhud_delivery_driver/core/utils/image_upload_utils.dart';
 import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
 import 'package:hudhud_delivery_driver/core/models/driver_food_order.dart';
@@ -61,9 +62,13 @@ class FoodOrderDetailPage extends StatefulWidget {
     this.completeOrder,
     this.requestDeliveryCode,
     this.releaseOrder,
+    this.arriveOrder,
   });
 
   final DriverFoodOrder order;
+
+  /// Overridable for tests; default is [ApiService.arriveFoodOrder].
+  final Future<Map<String, dynamic>> Function(int, String)? arriveOrder;
 
   /// Overridable for tests; default is [ApiService.cancelDriverOrderById]
   /// (POST /driver/orders/{id}/cancel: the order goes back to dispatch).
@@ -212,6 +217,92 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
 
   CompleteFoodOrder get _complete =>
       widget.completeOrder ?? getIt<ApiService>().completeFoodOrder;
+
+  Future<Map<String, dynamic>> Function(int, String) get _arrive =>
+      widget.arriveOrder ?? getIt<ApiService>().arriveFoodOrder;
+
+  bool _arriving = false;
+
+  /// "I'm at the restaurant / customer". The restaurant or customer is
+  /// told; nothing else is blocked on it, so a failure is only reported.
+  Future<void> _onArrive(String stop) async {
+    if (_arriving) return;
+    setState(() => _arriving = true);
+    try {
+      await _arrive(_order.id, stop);
+      if (!mounted) return;
+      setState(() => _order = _order.markArrived(stop));
+      _snack('gift.arrived_done'.tr());
+    } catch (e) {
+      if (mounted) {
+        _snack(
+          DriverErrorMessages.message(e, fallbackKey: 'gift.action_failed'),
+          error: true,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _arriving = false);
+    }
+  }
+
+  Future<void> _openMap(String? url) async {
+    final uri = url == null ? null : Uri.tryParse(url);
+    if (uri == null) return;
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
+  Future<void> _callRestaurant() async {
+    final ok = await PhoneLauncher.call(_order.pickupPhone);
+    if (!ok) _snack('gift.no_phone'.tr(), error: true);
+  }
+
+  /// Directions, call the restaurant, and the "I'm here" step for the stop
+  /// the rider is heading to: the restaurant before pickup, then the
+  /// customer.
+  Widget _tripActions(DriverFoodOrder order) {
+    final toRestaurant = order.canStart;
+    final mapUrl = toRestaurant ? order.pickupMapUrl : order.dropoffMapUrl;
+    final arrived =
+        toRestaurant ? order.arrivedAtPickup : order.arrivedAtDropoff;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          if (mapUrl != null)
+            OutlinedButton.icon(
+              key: const ValueKey('food-order-navigate'),
+              onPressed: () => _openMap(mapUrl),
+              icon: const Icon(Icons.navigation_outlined),
+              label: Text(toRestaurant
+                  ? 'gift.navigate_restaurant'.tr()
+                  : 'gift.navigate_customer'.tr()),
+            ),
+          if (toRestaurant && order.pickupPhone != null)
+            OutlinedButton.icon(
+              key: const ValueKey('food-order-call-restaurant'),
+              onPressed: _callRestaurant,
+              icon: const Icon(Icons.phone_outlined),
+              label: Text('gift.call_restaurant'.tr()),
+            ),
+          if (!arrived)
+            OutlinedButton.icon(
+              key: ValueKey(toRestaurant
+                  ? 'food-order-arrived-pickup'
+                  : 'food-order-arrived-dropoff'),
+              onPressed: _arriving
+                  ? null
+                  : () => _onArrive(toRestaurant ? 'pickup' : 'dropoff'),
+              icon: const Icon(Icons.flag_outlined),
+              label: Text(toRestaurant
+                  ? 'gift.arrived_restaurant'.tr()
+                  : 'gift.arrived_customer'.tr()),
+            ),
+        ],
+      ),
+    );
+  }
 
   Future<Map<String, dynamic>> Function(int) get _requestCode =>
       widget.requestDeliveryCode ?? getIt<ApiService>().requestDeliveryCode;
@@ -756,6 +847,7 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
             ],
           ),
           const SizedBox(height: 16),
+          if (order.canStart || order.canComplete) _tripActions(order),
           // Cash paid at the counter, and the way back if the delivery
           // fails. Shown from pickup right through to completion: a rider who
           // has paid still needs the return action after the order moves to

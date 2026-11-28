@@ -2561,6 +2561,19 @@ class ApiService {
         : Map<String, dynamic>.from(res as Map);
   }
 
+  /// The rider is at the restaurant (`pickup`) or at the customer
+  /// (`dropoff`): POST /api/driver/orders/:id/arrived-pickup|dropoff. The
+  /// restaurant / customer is told. Safe to repeat.
+  Future<Map<String, dynamic>> arriveFoodOrder(int orderId, String stop) async {
+    final res = await post(
+      ApiConfig.driverOrderArrivedEndpoint(orderId, stop),
+      body: const <String, dynamic>{},
+    );
+    return res == null
+        ? <String, dynamic>{}
+        : Map<String, dynamic>.from(res as Map);
+  }
+
   /// Picked up at the restaurant (POST /api/driver/orders/:id/start).
   ///
   /// [pickupOtp] is the restaurant's 4-digit pickup code, needed when a
