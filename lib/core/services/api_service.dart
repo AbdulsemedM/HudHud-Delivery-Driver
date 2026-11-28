@@ -2574,6 +2574,18 @@ class ApiService {
         : Map<String, dynamic>.from(res as Map);
   }
 
+  /// Nobody came to the door 10 minutes after "I'm at the customer"
+  /// (POST /api/driver/orders/:id/no-show). 409 NO_SHOW_TOO_EARLY before.
+  Future<Map<String, dynamic>> reportFoodNoShow(int orderId) async {
+    final res = await post(
+      ApiConfig.driverOrderNoShowEndpoint(orderId),
+      body: const <String, dynamic>{},
+    );
+    return res == null
+        ? <String, dynamic>{}
+        : Map<String, dynamic>.from(res as Map);
+  }
+
   /// Picked up at the restaurant (POST /api/driver/orders/:id/start).
   ///
   /// [pickupOtp] is the restaurant's 4-digit pickup code, needed when a

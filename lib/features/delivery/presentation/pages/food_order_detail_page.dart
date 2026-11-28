@@ -63,12 +63,16 @@ class FoodOrderDetailPage extends StatefulWidget {
     this.requestDeliveryCode,
     this.releaseOrder,
     this.arriveOrder,
+    this.reportNoShow,
   });
 
   final DriverFoodOrder order;
 
   /// Overridable for tests; default is [ApiService.arriveFoodOrder].
   final Future<Map<String, dynamic>> Function(int, String)? arriveOrder;
+
+  /// Overridable for tests; default is [ApiService.reportFoodNoShow].
+  final Future<Map<String, dynamic>> Function(int)? reportNoShow;
 
   /// Overridable for tests; default is [ApiService.cancelDriverOrderById]
   /// (POST /driver/orders/{id}/cancel: the order goes back to dispatch).
@@ -124,6 +128,9 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
   /// screen whose every action fails. Pushes trigger an immediate check.
   static const Duration _assignmentCheckInterval = Duration(seconds: 20);
   Timer? _assignmentTimer;
+
+  /// Re-enables "customer didn't come" when its 10 minutes are up.
+  Timer? _noShowTimer;
   bool _checkingAssignment = false;
   bool _closing = false;
 
@@ -207,6 +214,7 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
       getIt<NotificationService>().homeRefreshTick.removeListener(_onPush);
     }
     _assignmentTimer?.cancel();
+    _noShowTimer?.cancel();
     _codeController.dispose();
     _pickupController.dispose();
     super.dispose();
@@ -243,6 +251,77 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
     } finally {
       if (mounted) setState(() => _arriving = false);
     }
+  }
+
+  /// "Customer didn't come": 10 minutes after "I'm at the customer". The
+  /// server decides the money (prepaid: delivered; cash: cancelled and the
+  /// rider paid the fee) and refuses it earlier with NO_SHOW_TOO_EARLY.
+  Future<void> _onNoShow() async {
+    if (_busy) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('gift.no_show_title'.tr()),
+        content: Text('gift.no_show_prompt'.tr()),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text('gift.release_cancel'.tr()),
+          ),
+          TextButton(
+            key: const ValueKey('food-order-no-show-confirm'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(
+              'gift.no_show_confirm'.tr(),
+              style: TextStyle(color: Colors.red.shade700),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final report =
+          widget.reportNoShow ?? getIt<ApiService>().reportFoodNoShow;
+      await report(_order.id);
+      if (!mounted) return;
+      _closing = true;
+      _assignmentTimer?.cancel();
+      _snack('gift.no_show_done'.tr());
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _snack(
+        DriverErrorMessages.message(e, fallbackKey: 'gift.action_failed'),
+        error: true,
+      );
+    }
+  }
+
+  Widget _noShowButton(DriverFoodOrder order) {
+    final from = order.noShowAllowedFrom;
+    final early = from != null && DateTime.now().isBefore(from);
+    if (early && _noShowTimer == null) {
+      _noShowTimer = Timer(from.difference(DateTime.now()), () {
+        _noShowTimer = null;
+        if (mounted) setState(() {});
+      });
+    }
+    return Center(
+      child: TextButton(
+        key: const ValueKey('food-order-no-show'),
+        onPressed: _busy || early ? null : _onNoShow,
+        child: Text(
+          early
+              ? 'gift.no_show_wait'.tr(namedArgs: {
+                  'time': DateFormat.Hm().format(from),
+                })
+              : 'gift.no_show_action'.tr(),
+        ),
+      ),
+    );
   }
 
   Future<void> _openMap(String? url) async {
@@ -943,6 +1022,8 @@ class _FoodOrderDetailPageState extends State<FoodOrderDetailPage>
               onPressed: _onComplete,
             ),
           ],
+          if (order.canComplete && order.arrivedAtDropoff)
+            _noShowButton(order),
           if (order.canStart || order.canComplete) ...[
             const SizedBox(height: 8),
             // The rider's way off an order they cannot finish. Before this

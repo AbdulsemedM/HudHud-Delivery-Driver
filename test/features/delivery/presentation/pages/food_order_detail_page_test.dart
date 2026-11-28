@@ -21,6 +21,7 @@ void main() {
     CompleteFoodOrder? completeOrder,
     Future<Map<String, dynamic>> Function(int)? releaseOrder,
     Future<Map<String, dynamic>> Function(int, String)? arriveOrder,
+    Future<Map<String, dynamic>> Function(int)? reportNoShow,
   }) {
     return MaterialApp(
       home: Builder(
@@ -34,6 +35,7 @@ void main() {
                     completeOrder: completeOrder,
                     releaseOrder: releaseOrder,
                     arriveOrder: arriveOrder,
+                    reportNoShow: reportNoShow,
                   ),
                 ),
               ),
@@ -177,5 +179,59 @@ void main() {
     expect(find.text('gift.call_restaurant'), findsNothing);
     // Already arrived: no second "I'm here".
     expect(find.byKey(const ValueKey('food-order-arrived-dropoff')), findsNothing);
+  });
+
+  // Phase 4: "customer didn't come" unlocks 10 minutes after arriving.
+  testWidgets('no-show is locked until the wait is over', (tester) async {
+    final order = DriverFoodOrder.fromJson({
+      'id': 9,
+      'status': 'in_transit',
+      'next_action': 'complete',
+      'arrived_at_dropoff_at': DateTime.now().toIso8601String(),
+      'no_show_allowed_from':
+          DateTime.now().add(const Duration(minutes: 10)).toIso8601String(),
+    })!;
+    await open(tester, subject(order: order));
+
+    final button = tester.widget<TextButton>(
+      find.byKey(const ValueKey('food-order-no-show')),
+    );
+    expect(button.onPressed, isNull);
+    expect(find.text('gift.no_show_wait'), findsOneWidget);
+  });
+
+  testWidgets('after the wait the rider can report a no-show', (tester) async {
+    final sent = <int>[];
+    final order = DriverFoodOrder.fromJson({
+      'id': 10,
+      'status': 'in_transit',
+      'next_action': 'complete',
+      'arrived_at_dropoff_at': '2026-11-28T10:00:00Z',
+      'no_show_allowed_from': '2026-11-28T10:10:00Z',
+    })!;
+    await open(
+      tester,
+      subject(
+        order: order,
+        reportNoShow: (id) async {
+          sent.add(id);
+          return {'success': true};
+        },
+      ),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('food-order-no-show')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('food-order-no-show-confirm')));
+    await tester.pumpAndSettle();
+
+    expect(sent, [10]);
+    // Back on the screen that opened the order.
+    expect(find.text('open'), findsOneWidget);
+  });
+
+  testWidgets('no no-show before arriving at the customer', (tester) async {
+    await open(tester, subject());
+    expect(find.byKey(const ValueKey('food-order-no-show')), findsNothing);
   });
 }

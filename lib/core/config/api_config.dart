@@ -139,6 +139,8 @@ class ApiConfig {
   /// [stop] is `pickup` or `dropoff`.
   static String driverOrderArrivedEndpoint(int orderId, String stop) =>
       '/driver/orders/$orderId/arrived-$stop';
+  static String driverOrderNoShowEndpoint(int orderId) =>
+      '/driver/orders/$orderId/no-show';
   static String driverOrderStartEndpoint(int orderId) =>
       '/driver/orders/$orderId/start';
   static String driverOrderCompleteEndpoint(int orderId) =>

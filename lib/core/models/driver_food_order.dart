@@ -53,6 +53,7 @@ class DriverFoodOrder {
     this.dropoffMapUrl,
     this.arrivedAtPickup = false,
     this.arrivedAtDropoff = false,
+    this.noShowAllowedFrom,
   });
 
   final int id;
@@ -129,6 +130,10 @@ class DriverFoodOrder {
   final bool arrivedAtPickup;
   final bool arrivedAtDropoff;
 
+  /// When "customer didn't come" unlocks: 10 minutes after arriving at the
+  /// door (`no_show_allowed_from`). Null before arriving.
+  final DateTime? noShowAllowedFrom;
+
   /// Assigned before pickup (system dispatch / ops): still with the restaurant.
   static const Set<String> _beforePickupStatuses = {
     'accepted',
@@ -189,6 +194,7 @@ class DriverFoodOrder {
         dropoffMapUrl: dropoffMapUrl,
         arrivedAtPickup: arrivedAtPickup,
         arrivedAtDropoff: arrivedAtDropoff,
+        noShowAllowedFrom: noShowAllowedFrom,
       );
 
   /// The same order after "I'm at the restaurant / customer".
@@ -224,6 +230,10 @@ class DriverFoodOrder {
         dropoffMapUrl: dropoffMapUrl,
         arrivedAtPickup: arrivedAtPickup || stop == 'pickup',
         arrivedAtDropoff: arrivedAtDropoff || stop == 'dropoff',
+        noShowAllowedFrom: noShowAllowedFrom ??
+            (stop == 'dropoff'
+                ? DateTime.now().add(const Duration(minutes: 10))
+                : null),
       );
 
   DriverFoodOrder withStatus(String newStatus, {String? newNextAction}) {
@@ -264,6 +274,7 @@ class DriverFoodOrder {
       dropoffMapUrl: dropoffMapUrl,
       arrivedAtPickup: arrivedAtPickup,
       arrivedAtDropoff: arrivedAtDropoff,
+      noShowAllowedFrom: noShowAllowedFrom,
     );
   }
 
@@ -329,6 +340,9 @@ class DriverFoodOrder {
           _text(JsonParse.toMap(navigation?['dropoff'])?['google_maps_url']),
       arrivedAtPickup: _text(map['arrived_at_pickup_at']) != null,
       arrivedAtDropoff: _text(map['arrived_at_dropoff_at']) != null,
+      noShowAllowedFrom:
+          DateTime.tryParse(_text(map['no_show_allowed_from']) ?? '')
+              ?.toLocal(),
     );
   }
 
