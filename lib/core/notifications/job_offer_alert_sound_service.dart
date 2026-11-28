@@ -63,7 +63,12 @@ class JobOfferAlertSoundService {
             NotificationEvents.screenVerifyDelivery) {
       return false;
     }
-    return NotificationEvents.isJobOfferEvent(event);
+    // Food offers ring too. They are kept out of isJobOfferEvent because a
+    // tap opens the offer card rather than the available-jobs list, but that
+    // also kept them out of the alarm: a food offer got one ordinary tone at
+    // notification volume while a parcel offer rang the looping alarm.
+    return NotificationEvents.isJobOfferEvent(event) ||
+        event == NotificationEvents.foodDispatchOffer;
   }
 
   static bool shouldAlertForMessage(RemoteMessage message) =>

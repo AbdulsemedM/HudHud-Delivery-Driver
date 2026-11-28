@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hudhud_delivery_driver/core/notifications/job_offer_alert_sound_service.dart';
 import 'package:hudhud_delivery_driver/core/notifications/legacy_notification_mapper.dart';
 import 'package:hudhud_delivery_driver/core/notifications/notification_events.dart';
 
@@ -73,6 +74,13 @@ void main() {
         NotificationEvents.isJobOfferEvent(NotificationEvents.foodDispatchOffer),
         isFalse,
         reason: 'offers open the offer card, not the available list',
+      );
+      expect(
+        JobOfferAlertSoundService.shouldAlertForData({
+          'type': 'food_dispatch_offer',
+        }),
+        isTrue,
+        reason: 'a food offer rings the job-offer alarm like a parcel offer',
       );
       expect(
         LegacyNotificationMapper.isNonNavigable(

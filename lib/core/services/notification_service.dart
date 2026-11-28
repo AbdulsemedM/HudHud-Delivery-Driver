@@ -153,6 +153,12 @@ class NotificationService {
     // rings the alarm until the driver accepts, declines or it expires.
     if (FoodDispatchOffer.isOfferPush(message.data) &&
         getIt.isRegistered<FoodOfferCoordinator>()) {
+      // Ring now, not only once the card opens: the card waits on a poll of
+      // the offer, and when that poll could not show it (one already in
+      // flight, a network blip, a gate screen) the offer arrived in silence.
+      // The card's own ring is the same loop, so it does not ring twice, and
+      // closing the card stops it.
+      await getIt<JobOfferAlertSoundService>().handleJobOfferMessage(message);
       await getIt<FoodOfferCoordinator>().handlePush(
         Map<String, dynamic>.from(message.data),
       );

@@ -34,6 +34,8 @@ class FoodOfferCoordinator with WidgetsBindingObserver {
   Timer? _timer;
   bool _attached = false;
   bool _polling = false;
+  // A push that arrived while a poll was in flight; poll again right after.
+  bool _pushWhilePolling = false;
   bool _foreground = true;
 
   void attach() {
@@ -65,6 +67,12 @@ class FoodOfferCoordinator with WidgetsBindingObserver {
   /// FCM data message (foreground) or notification tap.
   Future<void> handlePush(Map<String, dynamic> data) async {
     if (!FoodDispatchOffer.isOfferPush(data)) return;
+    if (_polling) {
+      // pollNow() returns at once while one is running, which dropped the
+      // push: the offer only showed on the next scheduled poll (up to 30 s).
+      _pushWhilePolling = true;
+      return;
+    }
     await pollNow();
   }
 
@@ -101,7 +109,12 @@ class FoodOfferCoordinator with WidgetsBindingObserver {
       // Network blips: try again later; an unanswered offer simply expires.
     } finally {
       _polling = false;
-      if (_attached && _foreground) _schedule(next);
+      if (_pushWhilePolling) {
+        _pushWhilePolling = false;
+        unawaited(pollNow());
+      } else if (_attached && _foreground) {
+        _schedule(next);
+      }
     }
   }
 
