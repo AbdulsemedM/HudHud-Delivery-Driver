@@ -11,6 +11,7 @@ import 'package:hudhud_delivery_driver/core/utils/error_handler.dart';
 import 'package:hudhud_delivery_driver/core/utils/request_time.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/active_job_conflict.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/pages/food_offer_page.dart';
+import 'package:hudhud_delivery_driver/features/delivery/food_trip.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/pages/food_order_detail_page.dart';
 
 /// Legacy food list (`GET /api/driver/orders/available`): ready orders in the
@@ -115,12 +116,8 @@ class _AvailableFoodOrdersPageState extends State<AvailableFoodOrdersPage> {
         await _findMine(row.id) ??
         row.order.withStatus('accepted', newNextAction: 'start');
     if (!mounted) return;
-    await Navigator.of(context).pushReplacement(
-      MaterialPageRoute<bool>(
-        builder: (_) => FoodOrderDetailPage(order: mine),
-      ),
-      result: true,
-    );
+    // Like a parcel: the accepted order runs on the home map.
+    FoodTrip.showOnHome(Navigator.of(context), orderId: mine.id);
   }
 
   Future<void> _accept(AvailableFoodOrder row) async {

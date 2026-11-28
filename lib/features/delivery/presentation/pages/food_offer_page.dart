@@ -8,8 +8,7 @@ import 'package:hudhud_delivery_driver/core/models/food_dispatch_offer.dart';
 import 'package:hudhud_delivery_driver/core/notifications/job_offer_alert_sound_service.dart';
 import 'package:hudhud_delivery_driver/core/services/api_service.dart';
 import 'package:hudhud_delivery_driver/core/utils/driver_error_messages.dart';
-import 'package:hudhud_delivery_driver/features/delivery/presentation/pages/assigned_orders_page.dart';
-import 'package:hudhud_delivery_driver/features/delivery/presentation/pages/food_order_detail_page.dart';
+import 'package:hudhud_delivery_driver/features/delivery/food_trip.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/food_offer_card.dart';
 
 typedef AcceptFoodOffer = Future<Map<String, dynamic>> Function(int offerId);
@@ -147,14 +146,8 @@ class _FoodOfferPageState extends State<FoodOfferPage> {
   Future<void> _openAccepted(DriverFoodOrder? order) async {
     _snack('dispatch_offer.accepted'.tr());
     _closing = true;
-    await Navigator.of(context).pushReplacement(
-      MaterialPageRoute<bool>(
-        builder: (_) => order != null
-            ? FoodOrderDetailPage(order: order)
-            : const AssignedOrdersPage(),
-      ),
-      result: true,
-    );
+    // Like a parcel: the accepted order runs on the home map.
+    FoodTrip.showOnHome(Navigator.of(context), orderId: order?.id);
   }
 
   Future<void> _onAcceptFailed(Object e) async {

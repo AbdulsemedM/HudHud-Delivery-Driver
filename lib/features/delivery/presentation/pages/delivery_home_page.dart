@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:hudhud_delivery_driver/features/delivery/food_trip.dart';
+import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/food_active_delivery_card.dart';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -95,6 +97,41 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
 
   /// Food / gift orders assigned to this driver (GET /driver/orders/active).
   List<DriverFoodOrder> _assignedFoodOrders = const [];
+
+  /// `id:leg` of the food order the route was last drawn for.
+  String? _foodRouteKey;
+
+  /// A food order runs on this map like a parcel (route + one step at a
+  /// time in the bottom card) whenever no parcel is active. The one the
+  /// rider last accepted or picked comes first, then one already picked up.
+  DriverFoodOrder? get _activeFood {
+    if (_hasActiveDelivery) return null;
+    final live = _assignedFoodOrders
+        .where((o) => o.canStart || o.canComplete)
+        .toList(growable: false);
+    if (live.isEmpty) return null;
+    final focused = FoodTrip.focusedOrderId;
+    for (final order in live) {
+      if (order.id == focused) return order;
+    }
+    for (final order in live) {
+      if (order.canComplete) return order;
+    }
+    return live.first;
+  }
+
+  /// A parcel or a food order is on the map.
+  bool get _onTrip => _hasActiveDelivery || _activeFood != null;
+
+  static LatLng? _foodPickupLatLng(DriverFoodOrder order) =>
+      order.pickupLatitude != null && order.pickupLongitude != null
+          ? LatLng(order.pickupLatitude!, order.pickupLongitude!)
+          : null;
+
+  static LatLng? _foodDropoffLatLng(DriverFoodOrder order) =>
+      order.deliveryLatitude != null && order.deliveryLongitude != null
+          ? LatLng(order.deliveryLatitude!, order.deliveryLongitude!)
+          : null;
 
   String _userName = 'Courier';
   String _vehicleDisplay = '—';
@@ -251,6 +288,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
     unawaited(_refreshActiveQuest());
     _startQuestsPolling();
     unawaited(_refreshAssignedFoodOrders());
+    FoodTrip.tick.addListener(_onFoodTripTick);
     getIt<NotificationService>().homeRefreshTick.addListener(_onPushRefresh);
     getIt<DriverLocationHeartbeat>().addListener(_onHeartbeat);
     // Always poll for active job recovery — must not depend on online toggle.
@@ -313,6 +351,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
     _selfMotion.dispose();
     WidgetsBinding.instance.removeObserver(this);
     getIt<NotificationService>().homeRefreshTick.removeListener(_onPushRefresh);
+    FoodTrip.tick.removeListener(_onFoodTripTick);
     getIt<DriverLocationHeartbeat>().removeListener(_onHeartbeat);
     _activeRideCheckTimer?.cancel();
     _unreadPollTimer?.cancel();
@@ -533,7 +572,73 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
       final orders = await getIt<ApiService>().getActiveFoodOrders();
       if (!mounted) return;
       setState(() => _assignedFoodOrders = orders);
+      _syncFoodRoute();
     } catch (_) {}
+  }
+
+  void _onFoodTripTick() {
+    if (!mounted) return;
+    setState(() {});
+    _syncFoodRoute();
+    unawaited(_refreshAssignedFoodOrders());
+  }
+
+  /// Redraw the route when the food order on the map changes leg
+  /// (restaurant -> customer) or another order takes its place.
+  void _syncFoodRoute() {
+    if (_hasActiveDelivery) return;
+    final order = _activeFood;
+    final key = order == null ? null : '${order.id}:${order.canStart}';
+    if (key == _foodRouteKey) return;
+    _foodRouteKey = key;
+    setState(() => _routePoints = const []);
+    if (order != null) unawaited(_loadActiveDrivingRoute(fitCamera: true));
+  }
+
+  void _onFoodOrderChanged(DriverFoodOrder updated) {
+    if (!mounted) return;
+    setState(() {
+      _assignedFoodOrders = [
+        for (final order in _assignedFoodOrders)
+          order.id == updated.id ? updated : order,
+      ];
+    });
+    _syncFoodRoute();
+    unawaited(_refreshAssignedFoodOrders());
+  }
+
+  void _onFoodOrderFinished(int orderId) {
+    if (!mounted) return;
+    if (FoodTrip.focusedOrderId == orderId) FoodTrip.focusedOrderId = null;
+    setState(() {
+      _assignedFoodOrders = _assignedFoodOrders
+          .where((order) => order.id != orderId)
+          .toList(growable: false);
+    });
+    _syncFoodRoute();
+    unawaited(_refreshAssignedFoodOrders());
+    _refreshAvailableOrdersCount();
+  }
+
+  Future<void> _openOtherFoodOrders() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => AssignedOrdersPage(initialOrders: _assignedFoodOrders),
+      ),
+    );
+    if (mounted) unawaited(_refreshAssignedFoodOrders());
+  }
+
+  Widget _buildFoodTripCard(DriverFoodOrder order) {
+    return FoodActiveDeliveryCard(
+      key: ValueKey('food-trip-${order.id}'),
+      order: order,
+      otherOrders: _assignedFoodOrders.length - 1,
+      onOpenOthers: _openOtherFoodOrders,
+      onChanged: _onFoodOrderChanged,
+      onFinished: () => _onFoodOrderFinished(order.id),
+      onRefresh: () => unawaited(_refreshAssignedFoodOrders()),
+    );
   }
 
   Future<void> _openAssignedFoodOrders() async {
@@ -725,7 +830,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
     setState(() => _userPosition = pos);
     _driveSelfTo(pos.latitude, pos.longitude);
 
-    if (!_hasActiveDelivery || movedMeters < _minMoveMetersForRoute) return;
+    if (!_onTrip || movedMeters < _minMoveMetersForRoute) return;
     final now = DateTime.now();
     final last = _lastRouteReloadAt;
     if (last != null && now.difference(last) < _routeReloadMinInterval) return;
@@ -1222,7 +1327,11 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
   }
 
   LatLng? get _routeTargetLatLng {
-    if (!_hasActiveDelivery) return null;
+    if (!_hasActiveDelivery) {
+      final food = _activeFood;
+      if (food == null) return null;
+      return food.canStart ? _foodPickupLatLng(food) : _foodDropoffLatLng(food);
+    }
     final nav = _serverNavigation;
     if (nav != null && nav.latitude != null && nav.longitude != null) {
       return LatLng(nav.latitude!, nav.longitude!);
@@ -1304,7 +1413,42 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
         ),
       );
     }
-    if (!_hasActiveDelivery) return markers;
+    if (!_hasActiveDelivery) {
+      final food = _activeFood;
+      if (food == null) return markers;
+      // Restaurant until pickup, the customer all along: the whole trip.
+      final restaurant = food.canStart ? _foodPickupLatLng(food) : null;
+      final customer = _foodDropoffLatLng(food);
+      if (restaurant != null) {
+        markers.add(
+          Marker(
+            markerId: const MarkerId('pickup'),
+            position: restaurant,
+            icon: BitmapDescriptor.defaultMarkerWithHue(
+                BitmapDescriptor.hueGreen),
+            infoWindow: InfoWindow(
+              title: food.vendorName ?? 'Restaurant',
+              snippet: food.pickupAddress,
+            ),
+          ),
+        );
+      }
+      if (customer != null) {
+        markers.add(
+          Marker(
+            markerId: const MarkerId('dropoff'),
+            position: customer,
+            icon:
+                BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
+            infoWindow: InfoWindow(
+              title: food.contactName ?? 'Customer',
+              snippet: food.deliveryAddress,
+            ),
+          ),
+        );
+      }
+      return markers;
+    }
 
     if (_deliveryStatus == 'accepted') {
       if (_pickupLatLng != null) {
@@ -1337,7 +1481,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
   }
 
   Set<Polyline> get _mapPolylines {
-    if (!_hasActiveDelivery || _userPosition == null) return {};
+    if (!_onTrip || _userPosition == null) return {};
     final target = _routeTargetLatLng;
     if (target == null) return {};
     final List<LatLng> points;
@@ -1364,7 +1508,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
   }
 
   Future<void> _loadActiveDrivingRoute({bool fitCamera = false}) async {
-    if (!_hasActiveDelivery || _userPosition == null) return;
+    if (!_onTrip || _userPosition == null) return;
     final target = _routeTargetLatLng;
     if (target == null) return;
 
@@ -1846,7 +1990,12 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
   void _startActiveRideCheck() {
     _activeRideCheckTimer?.cancel();
     _checkActiveDeliveryAndSync();
-    _activeRideCheckTimer = Timer.periodic(_activeRideCheckInterval, (_) => _checkActiveDeliveryAndSync());
+    _activeRideCheckTimer = Timer.periodic(_activeRideCheckInterval, (_) {
+      _checkActiveDeliveryAndSync();
+      // A food order on the map: keep its step in line with the server
+      // (restaurant handed over, order cancelled, ops reassigned).
+      if (_activeFood != null) unawaited(_refreshAssignedFoodOrders());
+    });
   }
 
   void _stopActiveRideCheck() {
@@ -2783,7 +2932,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
               ),
               onMapCreated: (controller) {
                 _googleMapController = controller;
-                if (_hasActiveDelivery) {
+                if (_onTrip) {
                   WidgetsBinding.instance.addPostFrameCallback((_) {
                     if (mounted) _loadActiveDrivingRoute(fitCamera: true);
                   });
@@ -2988,6 +3137,8 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
                           ),
                         ),
                       ),
+                    if (!_hasActiveDelivery && _activeFood != null)
+                      FoodNavigateBanner(order: _activeFood!),
                     if (_showPhase3Chips) _buildPhase3Chips(),
                   ],
                 ),
@@ -3004,7 +3155,9 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
                 key: _mapChromeBottomKey,
                 child: _hasActiveDelivery
                     ? _buildActiveDeliveryCard()
-                    : _buildDefaultBottomCard(),
+                    : _activeFood != null
+                        ? _buildFoodTripCard(_activeFood!)
+                        : _buildDefaultBottomCard(),
               ),
             ),
           ),

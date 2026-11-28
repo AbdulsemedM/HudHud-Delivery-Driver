@@ -36,6 +36,8 @@ class DriverFoodOrder {
     this.deliveryNotes,
     this.deliveryLatitude,
     this.deliveryLongitude,
+    this.pickupLatitude,
+    this.pickupLongitude,
     this.totalAmount,
     this.currency,
     this.paymentMethod,
@@ -81,6 +83,11 @@ class DriverFoodOrder {
   final String? deliveryNotes;
   final double? deliveryLatitude;
   final double? deliveryLongitude;
+
+  /// The restaurant, from `navigation.pickup` (FoodRiderSteps::present).
+  /// Draws the pickup leg on the home map.
+  final double? pickupLatitude;
+  final double? pickupLongitude;
   final double? totalAmount;
 
   /// Order currency (`USD` in Hargeisa); null means ETB.
@@ -177,6 +184,8 @@ class DriverFoodOrder {
         deliveryNotes: deliveryNotes,
         deliveryLatitude: deliveryLatitude,
         deliveryLongitude: deliveryLongitude,
+        pickupLatitude: pickupLatitude,
+        pickupLongitude: pickupLongitude,
         totalAmount: totalAmount,
         currency: currency,
         paymentMethod: paymentMethod,
@@ -213,6 +222,8 @@ class DriverFoodOrder {
         deliveryNotes: deliveryNotes,
         deliveryLatitude: deliveryLatitude,
         deliveryLongitude: deliveryLongitude,
+        pickupLatitude: pickupLatitude,
+        pickupLongitude: pickupLongitude,
         totalAmount: totalAmount,
         currency: currency,
         paymentMethod: paymentMethod,
@@ -252,6 +263,8 @@ class DriverFoodOrder {
       deliveryNotes: deliveryNotes,
       deliveryLatitude: deliveryLatitude,
       deliveryLongitude: deliveryLongitude,
+      pickupLatitude: pickupLatitude,
+      pickupLongitude: pickupLongitude,
       totalAmount: totalAmount,
       currency: currency,
       paymentMethod: paymentMethod,
@@ -296,6 +309,8 @@ class DriverFoodOrder {
     final contact = isGift && recipient != null ? recipient : customer;
     final vendor = JsonParse.toMap(map['vendor']);
     final navigation = JsonParse.toMap(map['navigation']);
+    final pickupNav = JsonParse.toMap(navigation?['pickup']);
+    final dropoffNav = JsonParse.toMap(navigation?['dropoff']);
 
     return DriverFoodOrder(
       id: id,
@@ -315,8 +330,12 @@ class DriverFoodOrder {
       deliveryAddress: _text(map['delivery_address']) ??
           _text(map['delivery_location']),
       deliveryNotes: _text(map['delivery_notes']),
-      deliveryLatitude: JsonParse.toDouble(map['delivery_latitude']),
-      deliveryLongitude: JsonParse.toDouble(map['delivery_longitude']),
+      deliveryLatitude: JsonParse.toDouble(map['delivery_latitude']) ??
+          JsonParse.toDouble(dropoffNav?['latitude']),
+      deliveryLongitude: JsonParse.toDouble(map['delivery_longitude']) ??
+          JsonParse.toDouble(dropoffNav?['longitude']),
+      pickupLatitude: JsonParse.toDouble(pickupNav?['latitude']),
+      pickupLongitude: JsonParse.toDouble(pickupNav?['longitude']),
       totalAmount: JsonParse.toDouble(map['total_amount']),
       currency: _text(map['currency'])?.toUpperCase(),
       paymentMethod: _text(map['payment_method']),

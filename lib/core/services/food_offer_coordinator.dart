@@ -6,7 +6,7 @@ import 'package:hudhud_delivery_driver/core/models/food_dispatch_offer.dart';
 import 'package:hudhud_delivery_driver/core/routes/app_router.dart';
 import 'package:hudhud_delivery_driver/core/services/api_service.dart';
 import 'package:hudhud_delivery_driver/core/services/secure_storage_service.dart';
-import 'package:hudhud_delivery_driver/features/delivery/presentation/pages/assigned_orders_page.dart';
+import 'package:hudhud_delivery_driver/features/delivery/food_trip.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/pages/food_offer_page.dart';
 
 /// Phase 10 system dispatch: shows the full-screen food-order offer.
@@ -80,9 +80,8 @@ class FoodOfferCoordinator with WidgetsBindingObserver {
   void openAssignedOrders() {
     final navigator = AppRouter.rootNavigatorKey.currentState;
     if (navigator == null || !navigator.mounted) return;
-    navigator.push(
-      MaterialPageRoute<void>(builder: (_) => const AssignedOrdersPage()),
-    );
+    // Like a parcel: the assigned order runs on the home map.
+    FoodTrip.showOnHome(navigator);
   }
 
   Future<void> pollNow() async {

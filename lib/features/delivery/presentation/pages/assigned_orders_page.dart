@@ -4,6 +4,7 @@ import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
 import 'package:hudhud_delivery_driver/core/models/driver_food_order.dart';
 import 'package:hudhud_delivery_driver/core/services/api_service.dart';
 import 'package:hudhud_delivery_driver/core/utils/app_currency.dart';
+import 'package:hudhud_delivery_driver/features/delivery/food_trip.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/pages/food_order_detail_page.dart';
 
 /// Food / gift orders assigned to the driver (GET /api/driver/orders/active).
@@ -47,11 +48,9 @@ class _AssignedOrdersPageState extends State<AssignedOrdersPage> {
     }
   }
 
+  /// Like a parcel: the picked order runs on the home map.
   Future<void> _open(DriverFoodOrder order) async {
-    await Navigator.of(context).push<bool>(
-      MaterialPageRoute(builder: (_) => FoodOrderDetailPage(order: order)),
-    );
-    if (mounted) await _load();
+    FoodTrip.showOnHome(Navigator.of(context), orderId: order.id);
   }
 
   @override
