@@ -2450,19 +2450,46 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
       final refreshed = await _loadDeliveryDetail(_activeDeliveryId!);
       if (!refreshed || !mounted || _activeDeliveryId == null) return;
       final api = getIt<ApiService>();
-      final position = await _locationService.getCurrentLocation();
+
+      /*
+       * DO NOT WAIT FOREVER FOR A GPS FIX.
+       *
+       * getCurrentLocation() has no time limit. A rider taps Arrive while
+       * standing INSIDE a branch, which is the worst place on the route to
+       * ask for a medium-accuracy fix, and the button spun until one
+       * arrived — sometimes tens of seconds, sometimes never.
+       *
+       * The coordinates are not worth that wait. The server validates they
+       * are numbers in range and never compares them to the pickup; there
+       * is no geofence on this transition. So take the fix if it is quick,
+       * otherwise fall back to the last position we already had.
+       */
+      final position = await _locationService
+          .getCurrentLocation()
+          .timeout(const Duration(seconds: 4), onTimeout: () => null);
       if (position != null && mounted) {
         setState(() => _userPosition = latlong.LatLng(position.latitude, position.longitude));
         _driveSelfTo(position.latitude, position.longitude);
       }
-      final lat = position?.latitude ?? 0.0;
-      final lng = position?.longitude ?? 0.0;
+      final lat = position?.latitude ?? _userPosition?.latitude ?? 0.0;
+      final lng = position?.longitude ?? _userPosition?.longitude ?? 0.0;
       final res = await api.arriveAtPickup(
         deliveryId: _activeDeliveryId!,
         latitude: lat,
         longitude: lng,
       );
       if (!mounted) return;
+
+      /*
+       * ARRIVED. Stop the spinner here.
+       *
+       * Everything below is refreshing the screen, and the arrival is
+       * already recorded on the server. Three more awaited round trips —
+       * the detail, the branch handoff and the driving route — used to run
+       * with the button still disabled and spinning, so a rider watched a
+       * loading state long after the thing they pressed had succeeded.
+       */
+      setState(() => _isArrivingPickup = false);
       _applyNavigationFromPayload(res);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(res['message']?.toString() ?? 'Arrived at pickup'), backgroundColor: Colors.green),
