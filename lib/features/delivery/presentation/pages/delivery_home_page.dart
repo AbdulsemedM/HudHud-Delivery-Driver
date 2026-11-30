@@ -2628,6 +2628,18 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
             )
           : await _startWithPickupCash(api, id);
       if (res == null || !mounted) return;
+
+      /*
+       * STARTED. Stop the spinner here, not three round trips later.
+       *
+       * The trip is running on the server the moment this returns.
+       * Everything below refreshes the screen — the active order, the
+       * delivery detail and the driving route — and the button used to stay
+       * disabled through all of it, so the rider watched a loading state
+       * long after the thing they pressed had succeeded. Same shape as
+       * Arrive at Pickup.
+       */
+      setState(() => _isStartingDelivery = false);
       _applyNavigationFromPayload(res);
       // The start never fails over the photo; say so when it did not land.
       final photoLost = _isStreetPickup && res['pickup_photo_saved'] == false;
