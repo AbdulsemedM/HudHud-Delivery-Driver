@@ -2565,6 +2565,10 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
       final itemConfirmed = await confirmItemCheck(
         context,
         description: _packageDescription,
+        // A branch parcel has already been screened at the counter, so the
+        // open question is whether the rider has all of it and whether it
+        // is already damaged.
+        branchHandoff: _branchHandoff != null,
       );
       if (!itemConfirmed || !mounted) return;
       // Street pickup: a photo of the item before the trip (tester report:

@@ -9,21 +9,34 @@ const String prohibitedItemsLine =
 /// Checked against the description and what can be seen from the outside:
 /// sealed packages are not opened, which is what the privacy line says.
 /// True only when the box was ticked and the rider pressed continue.
+///
+/// BRANCH PARCELS ASK A DIFFERENT QUESTION. A HudHud Express shipment has
+/// already been screened and accepted at the counter, so asking the rider
+/// whether it is contraband is a question somebody else has answered. What
+/// nobody has checked at that point is whether the rider is leaving with
+/// ALL of it and whether it is already damaged — which is exactly what a
+/// missing-items or damage claim turns on later. Same dialog, same tap, the
+/// question that is still open.
 Future<bool> confirmItemCheck(
   BuildContext context, {
   String? description,
+  bool branchHandoff = false,
 }) async {
   final result = await showDialog<bool>(
     context: context,
-    builder: (_) => _ItemCheckDialog(description: description),
+    builder: (_) => _ItemCheckDialog(
+      description: description,
+      branchHandoff: branchHandoff,
+    ),
   );
   return result == true;
 }
 
 class _ItemCheckDialog extends StatefulWidget {
-  const _ItemCheckDialog({this.description});
+  const _ItemCheckDialog({this.description, this.branchHandoff = false});
 
   final String? description;
+  final bool branchHandoff;
 
   @override
   State<_ItemCheckDialog> createState() => _ItemCheckDialogState();
@@ -35,8 +48,9 @@ class _ItemCheckDialogState extends State<_ItemCheckDialog> {
   @override
   Widget build(BuildContext context) {
     final description = widget.description?.trim();
+    final branch = widget.branchHandoff;
     return AlertDialog(
-      title: const Text('Check the item'),
+      title: Text(branch ? 'Check the parcel' : 'Check the item'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -55,12 +69,20 @@ class _ItemCheckDialogState extends State<_ItemCheckDialog> {
           ),
           const SizedBox(height: 12),
           Text(
-            prohibitedItemsLine,
-            style: TextStyle(fontSize: 13, color: Colors.red.shade700),
+            branch
+                ? 'Count every piece before you leave, and look for damage.'
+                : prohibitedItemsLine,
+            key: const ValueKey('item-check-warning'),
+            style: TextStyle(
+              fontSize: 13,
+              color: branch ? Colors.orange.shade900 : Colors.red.shade700,
+            ),
           ),
           const SizedBox(height: 4),
           Text(
-            'Check from the outside - do not open sealed packages.',
+            branch
+                ? 'Report anything missing or damaged to the teller now, not later.'
+                : 'Check from the outside - do not open sealed packages.',
             style: TextStyle(fontSize: 13, color: Colors.grey.shade700),
           ),
           const SizedBox(height: 8),
@@ -70,8 +92,10 @@ class _ItemCheckDialogState extends State<_ItemCheckDialog> {
             controlAffinity: ListTileControlAffinity.leading,
             value: _checked,
             onChanged: (v) => setState(() => _checked = v ?? false),
-            title: const Text(
-              "The item matches the description and isn't a prohibited item",
+            title: Text(
+              branch
+                  ? 'I have every piece and nothing is damaged'
+                  : "The item matches the description and isn't a prohibited item",
             ),
           ),
         ],

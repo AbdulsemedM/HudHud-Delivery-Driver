@@ -86,4 +86,89 @@ void main() {
     await tester.pumpAndSettle();
     expect(result, isFalse);
   });
+
+  testWidgets('a branch parcel is asked about pieces and damage, not contraband',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: ElevatedButton(
+            onPressed: () => confirmItemCheck(
+              context,
+              description: 'MEDICINE',
+              branchHandoff: true,
+            ),
+            child: const Text('start'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('start'));
+    await tester.pumpAndSettle();
+
+    // HudHud Express screened it at the counter, so the prohibited-items
+    // question has already been answered by somebody else.
+    expect(find.text(prohibitedItemsLine), findsNothing);
+    expect(find.text('Check the parcel'), findsOneWidget);
+    expect(
+      find.text('Count every piece before you leave, and look for damage.'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('I have every piece and nothing is damaged'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('an ordinary pickup still asks about prohibited items',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: ElevatedButton(
+            onPressed: () => confirmItemCheck(context, description: 'Shoes'),
+            child: const Text('start'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('start'));
+    await tester.pumpAndSettle();
+
+    expect(find.text(prohibitedItemsLine), findsOneWidget);
+    expect(find.text('Check the item'), findsOneWidget);
+  });
+
+  testWidgets('a branch parcel still needs the tick before continuing',
+      (tester) async {
+    bool? result;
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: ElevatedButton(
+            onPressed: () async {
+              result = await confirmItemCheck(
+                context,
+                description: 'MEDICINE',
+                branchHandoff: true,
+              );
+            },
+            child: const Text('start'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('start'));
+    await tester.pumpAndSettle();
+
+    final continueButton = find.byKey(const ValueKey('item-check-continue'));
+    expect(tester.widget<FilledButton>(continueButton).onPressed, isNull);
+
+    await tester.tap(find.byKey(const ValueKey('item-check-box')));
+    await tester.pumpAndSettle();
+    await tester.tap(continueButton);
+    await tester.pumpAndSettle();
+
+    expect(result, isTrue);
+  });
 }
