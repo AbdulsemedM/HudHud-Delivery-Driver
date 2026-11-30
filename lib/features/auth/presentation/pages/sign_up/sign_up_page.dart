@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:hudhud_delivery_driver/features/legal/legal_page.dart';
 import 'package:hudhud_delivery_driver/common/theme/app_text_styles.dart';
 import 'package:hudhud_delivery_driver/core/utils/ethiopian_phone_number.dart';
 import 'package:hudhud_delivery_driver/core/utils/password_rules.dart';
@@ -381,7 +382,8 @@ class _SignUpPageState extends State<SignUpPage>
                         setState(() => _termsAccepted = v ?? false),
                     label: 'I have read and accepted Hudhud\'s ',
                     linkText: 'Terms & Conditions',
-                    onLinkTap: () {},
+                    onLinkTap: () =>
+                        LegalPage.open(context, LegalDocumentType.terms),
                   ),
                   const SizedBox(height: 12),
                   _checkbox(
@@ -391,7 +393,8 @@ class _SignUpPageState extends State<SignUpPage>
                     label:
                         'I consent to the collection and processing of my personal data in accordance with the applicable ',
                     linkText: 'Data Protection laws',
-                    onLinkTap: () {},
+                    onLinkTap: () =>
+                        LegalPage.open(context, LegalDocumentType.privacy),
                   ),
                   const SizedBox(height: 28),
 

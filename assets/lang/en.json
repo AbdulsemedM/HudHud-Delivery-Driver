@@ -67,6 +67,17 @@
     "notifications": "Notifications",
     "help": "Help & Support"
   },
+  "legal": {
+    "title": "Legal",
+    "terms": "Terms & Conditions",
+    "privacy": "Privacy Policy",
+    "consent_prefix": "By continuing, you agree to HudHud's ",
+    "consent_and": " and ",
+    "consent_suffix": ".",
+    "load_failed": "We couldn't load this page. Check your connection and try again.",
+    "retry": "Try again",
+    "open_in_browser": "Open in browser"
+  },
   "chat": {
     "messages": "Messages",
     "support": "Contact support",

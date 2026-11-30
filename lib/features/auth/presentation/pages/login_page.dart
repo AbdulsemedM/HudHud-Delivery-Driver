@@ -8,6 +8,7 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:hudhud_delivery_driver/features/legal/legal_page.dart';
 import 'package:hudhud_delivery_driver/common/theme/app_text_styles.dart';
 import 'package:hudhud_delivery_driver/core/auth/application_status_gate.dart';
 import 'package:hudhud_delivery_driver/core/auth/phone_verification_gate.dart';
@@ -651,6 +652,11 @@ class _LoginPageState extends State<LoginPage> {
                       style: AppTextStyles.bodySmall.copyWith(
                         color: AuthColors.hint,
                       ),
+                    ),
+                    const SizedBox(height: 12),
+                    const LegalConsentNotice(
+                      color: AuthColors.hint,
+                      linkColor: AuthColors.primary,
                     ),
                   ],
                   /* OLD LOGIN TOGGLE — disabled for production; customers

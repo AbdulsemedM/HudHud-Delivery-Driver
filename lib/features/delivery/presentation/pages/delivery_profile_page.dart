@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:hudhud_delivery_driver/features/legal/legal_page.dart';
 import 'package:hudhud_delivery_driver/features/auth/presentation/widgets/app_lock_toggle.dart';
 import 'package:hudhud_delivery_driver/core/auth/logout_helper.dart';
 import 'package:hudhud_delivery_driver/core/config/api_config.dart';
@@ -247,6 +248,8 @@ class _DeliveryProfilePageState extends State<DeliveryProfilePage> {
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 child: const AppLockToggle(),
               ),
+              const SizedBox(height: 16),
+              const LegalLinksCard(),
               const SizedBox(height: 16),
               SizedBox(
                 width: double.infinity,
