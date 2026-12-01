@@ -1,4 +1,7 @@
+import 'package:audioplayers/audioplayers.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hudhud_delivery_driver/core/notifications/job_offer_alert_sound_service.dart';
 import 'package:hudhud_delivery_driver/core/notifications/job_offer_alert_store.dart';
@@ -29,16 +32,18 @@ void main() {
     ///
     /// Asserted through `type`, not `event`, because that is the key the
     /// server actually sends.
-    test('returns true for available_order, which is what the server sends',
-        () {
-      expect(
-        JobOfferAlertSoundService.shouldAlertForData({
-          'type': 'available_order',
-          'title': 'New order available',
-        }),
-        isTrue,
-      );
-    });
+    test(
+      'returns true for available_order, which is what the server sends',
+      () {
+        expect(
+          JobOfferAlertSoundService.shouldAlertForData({
+            'type': 'available_order',
+            'title': 'New order available',
+          }),
+          isTrue,
+        );
+      },
+    );
 
     test('returns true for proximity_delivery_offer', () {
       expect(
@@ -52,8 +57,7 @@ void main() {
 
     /// ProximityDispatchService sends `type` with no `event` key. The test
     /// above passed while real "New delivery nearby" pushes never rang.
-    test('rings for the proximity offers exactly as the server sends them',
-        () {
+    test('rings for the proximity offers exactly as the server sends them', () {
       for (final type in ['proximity_delivery_offer', 'proximity_ride_offer']) {
         expect(
           JobOfferAlertSoundService.shouldAlertForData({
@@ -118,4 +122,103 @@ void main() {
       expect(service.isPlaying, isFalse);
     });
   });
+
+  group('JobOfferAlertSoundService vibration', () {
+    late List<String> vibrationCalls;
+    late int hapticBuzzes;
+
+    setUp(() {
+      vibrationCalls = [];
+      hapticBuzzes = 0;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        JobOfferAlertSoundService.vibrationChannel,
+        (call) async {
+          vibrationCalls.add(call.method);
+          return true;
+        },
+      );
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'HapticFeedback.vibrate') hapticBuzzes++;
+        return null;
+      });
+    });
+
+    tearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        JobOfferAlertSoundService.vibrationChannel,
+        null,
+      );
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    Future<JobOfferAlertSoundService> newService() async {
+      SharedPreferences.setMockInitialValues({});
+      return JobOfferAlertSoundService(
+        store: JobOfferAlertStore(
+          preferences: await SharedPreferences.getInstance(),
+        ),
+        logger: AppLogger(),
+        player: _FakePlayer(),
+      );
+    }
+
+    test(
+      'Android: starts the looping vibration and stops it on answer',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        final service = await newService();
+
+        await service.startLoop();
+        expect(vibrationCalls, ['start']);
+
+        await service.acknowledge();
+        expect(vibrationCalls, ['start', 'stop']);
+      },
+    );
+
+    test('iOS: buzzes as soon as an offer rings', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      final service = await newService();
+
+      await service.startLoop();
+      await Future<void>.delayed(Duration.zero);
+      expect(hapticBuzzes, 1);
+      expect(vibrationCalls, isEmpty);
+
+      await service.acknowledge();
+    });
+  });
+}
+
+/// Stands in for audioplayers, which has no plugin under `flutter test`.
+class _FakePlayer extends Fake implements AudioPlayer {
+  @override
+  Future<void> setAudioContext(AudioContext ctx) async {}
+
+  @override
+  Future<void> setReleaseMode(ReleaseMode releaseMode) async {}
+
+  @override
+  Future<void> setVolume(double volume) async {}
+
+  @override
+  Future<void> play(
+    Source source, {
+    double? volume,
+    double? balance,
+    AudioContext? ctx,
+    Duration? position,
+    PlayerMode? mode,
+  }) async {}
+
+  @override
+  Future<void> stop() async {}
+
+  @override
+  Future<void> dispose() async {}
 }

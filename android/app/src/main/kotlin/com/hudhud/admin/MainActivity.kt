@@ -1,7 +1,13 @@
 package com.hudhud.admin
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.os.Build
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -9,6 +15,11 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterFragmentActivity() {
     private val configChannel = "hudhud_delivery_driver/config"
     private val alarmVolumeChannel = "hudhud_delivery_driver/alarm_volume"
+    private val alarmVibrationChannel = "hudhud_delivery_driver/alarm_vibration"
+
+    /// Job-offer buzz: wait, long buzz, short gap, long buzz, rest - repeated
+    /// from index 0 until the driver answers.
+    private val alarmVibrationPattern = longArrayOf(0, 800, 400, 800, 1200)
 
     /// Alarm volume before a job offer started ringing; null when not boosted.
     private var savedAlarmVolume: Int? = null
@@ -43,6 +54,63 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+        // Job-offer alarm: vibrate on a loop alongside the ring, so a phone on
+        // silent or in a pocket is still noticed.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, alarmVibrationChannel)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "start" -> result.success(startAlarmVibration())
+                    "stop" -> result.success(stopAlarmVibration())
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun vibrator(): Vibrator? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)
+                ?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+
+    /// Alarm usage, so it keeps buzzing with the app in the background
+    /// (Android drops background vibrations of ordinary usages).
+    private fun startAlarmVibration(): Boolean {
+        val vibrator = vibrator() ?: return false
+        if (!vibrator.hasVibrator()) return false
+        return try {
+            vibrator.cancel()
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> vibrator.vibrate(
+                    VibrationEffect.createWaveform(alarmVibrationPattern, 0),
+                    VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM),
+                )
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(
+                        VibrationEffect.createWaveform(alarmVibrationPattern, 0),
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build(),
+                    )
+                }
+                else -> {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(alarmVibrationPattern, 0)
+                }
+            }
+            true
+        } catch (e: SecurityException) {
+            false
+        }
+    }
+
+    private fun stopAlarmVibration(): Boolean {
+        vibrator()?.cancel()
+        return true
     }
 
     private fun audioManager(): AudioManager? =
@@ -76,6 +144,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        stopAlarmVibration()
         restoreAlarmVolume()
         super.onDestroy()
     }
