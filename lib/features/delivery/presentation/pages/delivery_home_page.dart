@@ -1427,7 +1427,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
             icon: BitmapDescriptor.defaultMarkerWithHue(
                 BitmapDescriptor.hueGreen),
             infoWindow: InfoWindow(
-              title: food.vendorName ?? 'Restaurant',
+              title: food.vendorName ?? 'Store',
               snippet: food.pickupAddress,
             ),
           ),

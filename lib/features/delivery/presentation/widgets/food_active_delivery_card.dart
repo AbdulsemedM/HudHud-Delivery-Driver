@@ -63,7 +63,7 @@ class FoodNavigateBanner extends StatelessWidget {
     final step = foodTripStepOf(order);
     final (IconData icon, String key) = switch (step) {
       FoodTripStep.toRestaurant => (Icons.directions, 'gift.trip_nav_to_restaurant'),
-      FoodTripStep.atRestaurant => (Icons.restaurant, 'gift.trip_nav_at_restaurant'),
+      FoodTripStep.atRestaurant => (Icons.storefront, 'gift.trip_nav_at_restaurant'),
       FoodTripStep.toCustomer => (Icons.navigation, 'gift.trip_nav_to_customer'),
       FoodTripStep.atCustomer => (Icons.home_outlined, 'gift.trip_nav_at_customer'),
     };
