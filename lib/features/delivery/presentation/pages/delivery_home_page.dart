@@ -63,6 +63,8 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:firebase_messaging/firebase_messaging.dart' show RemoteMessage;
 import 'package:hudhud_delivery_driver/core/utils/driver_error_messages.dart';
 import 'package:hudhud_delivery_driver/core/models/street_pickup.dart';
+import 'package:hudhud_delivery_driver/core/models/trip_payment.dart';
+import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/trip_payment_badge.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/item_check_dialog.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/street_pickup_cancel_sheet.dart';
 
@@ -191,6 +193,12 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
   String? _senderPhone;
   String? _receiverPhone;
   String? _paymentLabel;
+
+  /// Cash-or-paid reminder on the trip card (see [TripPayment]).
+  TripPayment _tripPayment = TripPayment.unknown;
+  Map<String, dynamic>? _tripPaymentPayload;
+  ParcelExtras? _tripPaymentExtras;
+  int? _tripPaymentExtrasFor;
   double? _estimatedDistance;
   int? _estimatedDuration;
   double? _estimatedFare;
@@ -974,6 +982,10 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
       _senderPhone = null;
       _receiverPhone = null;
       _paymentLabel = null;
+      _tripPayment = TripPayment.unknown;
+      _tripPaymentPayload = null;
+      _tripPaymentExtras = null;
+      _tripPaymentExtrasFor = null;
       _estimatedDistance = null;
       _estimatedDuration = null;
       _estimatedFare = null;
@@ -1725,7 +1737,19 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
     final otpState = DeliveryOtp.fromDelivery(delivery);
     final otpRequired = DeliveryOtp.otpRequiredForDelivery(delivery);
     final deliveryChanged = _activeDeliveryId != deliveryId;
+    final isStreetPickup = _isStreetPickupDelivery(delivery);
+    if (deliveryChanged) {
+      _tripPaymentExtras = null;
+      _tripPaymentExtrasFor = null;
+    }
+    final tripPayment = TripPayment.forParcel(
+      delivery,
+      isStreetPickup: isStreetPickup,
+      extras: _tripPaymentExtras,
+    );
     setState(() {
+      _tripPayment = tripPayment;
+      _tripPaymentPayload = delivery;
       _hasActiveDelivery = true;
       _activeDeliveryId = deliveryId;
       _isRestoringActiveDelivery = false;
@@ -1758,6 +1782,12 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
       _applyNavigationFromPayload(delivery);
     });
     getIt<ActiveDeliveryCache>().saveDeliveryId(deliveryId);
+    if (tripPayment.isCash &&
+        delivery['collection'] == null &&
+        !isStreetPickup &&
+        _tripPaymentExtrasFor != deliveryId) {
+      unawaited(_loadTripPaymentExtras(deliveryId, isStreetPickup));
+    }
     _stopAvailableRequestsPoll();
     _notificationDeduper.recordFromApi(deliveryId, mappedStatus);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3753,6 +3783,69 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
     );
   }
 
+  /// An API without `collection` on the detail cannot tell a parcel the
+  /// sender paid at pickup from one still owed at the door (both are `cash`);
+  /// the parcel extras can, so ask once per delivery.
+  Future<void> _loadTripPaymentExtras(int deliveryId, bool isStreetPickup) async {
+    _tripPaymentExtrasFor = deliveryId;
+    try {
+      final extras = ParcelExtras.fromResponse(
+        await getIt<ApiService>().getParcelExtras(deliveryId),
+      );
+      final payload = _tripPaymentPayload;
+      if (!mounted ||
+          extras == null ||
+          payload == null ||
+          _activeDeliveryId != deliveryId) {
+        return;
+      }
+      setState(() {
+        _tripPaymentExtras = extras;
+        _tripPayment = TripPayment.forParcel(
+          payload,
+          isStreetPickup: isStreetPickup,
+          extras: extras,
+        );
+      });
+    } catch (_) {
+      // Not a v2 parcel / offline: the badge stays as the detail said.
+    }
+  }
+
+  /// "CASH ON DELIVERY - collect ETB 450 from the customer", or "Paid".
+  /// The amount is shown only when it is the figure actually collected.
+  Widget? _buildTripPaymentBadge() {
+    final payment = _tripPayment;
+    String? money() => payment.amount == null
+        ? null
+        : AppCurrency.format(
+            payment.amount,
+            currency: AppCurrency.resolve(payment.currency),
+          );
+    switch (payment.kind) {
+      case TripPaymentKind.collectAtDropoff:
+        final amount = money();
+        return TripPaymentBadge.cash(
+          title: 'CASH ON DELIVERY',
+          detail: amount == null
+              ? 'Collect the payment from the customer'
+              : 'Collect $amount from the customer',
+        );
+      case TripPaymentKind.collectAtPickup:
+        final amount = money();
+        return TripPaymentBadge.cash(
+          title: 'CASH AT PICKUP',
+          detail: amount == null
+              ? 'Collect the payment from the sender before pickup'
+              : 'Collect $amount from the sender before pickup',
+        );
+      case TripPaymentKind.nothingToCollect:
+        return const TripPaymentBadge.paid(title: 'Paid — nothing to collect');
+      case TripPaymentKind.unknown:
+        return null;
+    }
+  }
+
   Widget _buildActiveDeliveryCard() {
     if (_isRestoringActiveDelivery &&
         (_pickupAddress == null || _pickupAddress!.isEmpty) &&
@@ -3914,6 +4007,10 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
                       ),
                   ],
                 ),
+              ],
+              if (_buildTripPaymentBadge() case final badge?) ...[
+                const SizedBox(height: 10),
+                badge,
               ],
               if (_activeOrderNumber != null) ...[
                 const SizedBox(height: 8),

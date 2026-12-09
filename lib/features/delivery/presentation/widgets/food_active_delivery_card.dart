@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
 import 'package:hudhud_delivery_driver/core/models/driver_food_order.dart';
+import 'package:hudhud_delivery_driver/core/models/trip_payment.dart';
 import 'package:hudhud_delivery_driver/core/services/api_service.dart';
 import 'package:hudhud_delivery_driver/core/utils/driver_error_messages.dart';
 import 'package:hudhud_delivery_driver/core/utils/phone_launcher.dart';
@@ -13,6 +14,7 @@ import 'package:hudhud_delivery_driver/core/widgets/payment_confirmation.dart';
 import 'package:hudhud_delivery_driver/features/calls/call_presenter.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/pages/food_order_detail_page.dart';
 import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/slide_to_confirm_button.dart';
+import 'package:hudhud_delivery_driver/features/delivery/presentation/widgets/trip_payment_badge.dart';
 
 /// Where the rider is on a food order: the same four stops a parcel has.
 enum FoodTripStep { toRestaurant, atRestaurant, toCustomer, atCustomer }
@@ -391,9 +393,29 @@ class _FoodActiveDeliveryCardState extends State<FoodActiveDeliveryCard> {
     if (!ok && mounted) _snack('gift.no_phone'.tr(), error: true);
   }
 
-  bool get _isCash {
-    final method = (_order.paymentMethod ?? '').toLowerCase();
-    return method.contains('cash') || method == 'cod';
+  /// Cash or paid, kept in front of the rider for the whole trip. A cash
+  /// order whose total is missing still says "Cash order" (it used to fall
+  /// through to "Paid online - nothing to collect").
+  Widget? _paymentBadge() {
+    final payment = TripPayment.forFood(
+      paymentMethod: _order.paymentMethod,
+      totalAmount: _order.totalAmount,
+      currency: _order.currency,
+    );
+    if (payment.isCash) {
+      return TripPaymentBadge.cash(
+        title: 'dispatch_offer.cash'.tr(),
+        detail: payment.amount == null
+            ? null
+            : 'gift.trip_cash'.tr(namedArgs: {
+                'amount': _money(payment.amount!, payment.currency),
+              }),
+      );
+    }
+    if (payment.kind == TripPaymentKind.nothingToCollect) {
+      return TripPaymentBadge.paid(title: 'gift.trip_prepaid'.tr());
+    }
+    return null;
   }
 
   String _money(double amount, String? currency) =>
@@ -675,6 +697,10 @@ class _FoodActiveDeliveryCardState extends State<FoodActiveDeliveryCard> {
                       color: Colors.white.withValues(alpha: 0.95)),
                 ),
               ],
+              if (_paymentBadge() case final badge?) ...[
+                const SizedBox(height: 10),
+                badge,
+              ],
               const SizedBox(height: 4),
               _line('Order ${_order.displayNumber}', bold: true),
               if (_order.vendorName != null)
@@ -686,13 +712,6 @@ class _FoodActiveDeliveryCardState extends State<FoodActiveDeliveryCard> {
               if (_order.deliveryAddress != null)
                 _line('gift.trip_dropoff'
                     .tr(namedArgs: {'address': _order.deliveryAddress!})),
-              _line(
-                _isCash && _order.totalAmount != null
-                    ? 'gift.trip_cash'.tr(namedArgs: {
-                        'amount': _money(_order.totalAmount!, _order.currency),
-                      })
-                    : 'gift.trip_prepaid'.tr(),
-              ),
               if (_order.deliveryOtpRequired)
                 _line('gift.trip_code_needed'.tr()),
               if (widget.otherOrders > 0 && widget.onOpenOthers != null)
