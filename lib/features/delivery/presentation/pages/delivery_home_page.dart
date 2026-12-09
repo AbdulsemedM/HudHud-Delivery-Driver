@@ -10,6 +10,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart' as latlong;
 import 'package:go_router/go_router.dart';
 import 'package:hudhud_delivery_driver/core/utils/image_upload_utils.dart';
+import 'package:hudhud_delivery_driver/core/utils/heading_marker_icon.dart';
 import 'package:hudhud_delivery_driver/core/utils/vehicle_motion.dart';
 import 'package:hudhud_delivery_driver/core/auth/application_status_gate.dart';
 import 'package:hudhud_delivery_driver/core/constants/application_status.dart';
@@ -31,7 +32,6 @@ import 'package:hudhud_delivery_driver/core/utils/app_currency.dart';
 import 'package:hudhud_delivery_driver/core/models/parcel_extras.dart';
 import 'package:hudhud_delivery_driver/core/utils/error_handler.dart';
 import 'package:hudhud_delivery_driver/core/utils/json_parse.dart';
-import 'package:hudhud_delivery_driver/core/utils/map_marker_icons.dart';
 import 'package:hudhud_delivery_driver/core/utils/phone_launcher.dart';
 import 'package:hudhud_delivery_driver/core/models/active_job.dart';
 import 'package:hudhud_delivery_driver/core/models/branch_handoff.dart';
@@ -142,8 +142,8 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
   latlong.LatLng? _userPosition;
 
   /// Walks the rider's own marker between position reads instead of
-  /// teleporting it. See VehicleMotion for why it is linear and when it
-  /// snaps rather than sliding.
+  /// teleporting it, and turns it to face the way they are riding. See
+  /// VehicleMotion for why it is linear, when it snaps, and how it turns.
   late final VehicleMotion _selfMotion;
 
   bool _hasActiveDelivery = false;
@@ -244,7 +244,9 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
   bool _newRequestDialogOpen = false;
   int _chatUnreadCount = 0;
   bool _isForeground = true;
-  BitmapDescriptor? _deliveryGuyIcon;
+  /// Drawn from above, pointing north, so rotating it by the bearing points
+  /// it along the road. See HeadingMarkerIcon.
+  BitmapDescriptor? _selfIcon;
 
   // Phase 3 — demand heatmap overlay. Hidden unless the backend answers OK.
   static const Duration _heatmapPollInterval = Duration(seconds: 60);
@@ -270,15 +272,12 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
   @override
   void initState() {
     super.initState();
-    _selfMotion = VehicleMotion(
-      vsync: this,
-      onChanged: () {
-        if (mounted) setState(() {});
-      },
-    );
+    // No onChanged: the map listens to it directly, so the moving marker
+    // rebuilds the map each frame - not this whole page.
+    _selfMotion = VehicleMotion(vsync: this);
     _pendingInitialDeliveryId = widget.initialDeliveryId;
     WidgetsBinding.instance.addObserver(this);
-    _loadDeliveryGuyMarker();
+    _loadSelfMarker();
     _loadWorkPermission();
     _loadDriverProfile();
     _requestAndUseLocation();
@@ -337,13 +336,10 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
     unawaited(_checkActiveDeliveryAndSync());
   }
 
-  Future<void> _loadDeliveryGuyMarker() async {
-    final dpr = WidgetsBinding.instance.platformDispatcher.views.isNotEmpty
-        ? WidgetsBinding.instance.platformDispatcher.views.first.devicePixelRatio
-        : 2.0;
-    final icon = await MapMarkerIcons.deliveryGuy(devicePixelRatio: dpr);
+  Future<void> _loadSelfMarker() async {
+    final icon = await HeadingMarkerIcon.load();
     if (!mounted) return;
-    setState(() => _deliveryGuyIcon = icon);
+    setState(() => _selfIcon = icon);
   }
 
   @override
@@ -828,7 +824,7 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
     if (movedMeters < _minMoveMetersForMarker) return;
 
     setState(() => _userPosition = pos);
-    _driveSelfTo(pos.latitude, pos.longitude);
+    _driveSelfTo(pos.latitude, pos.longitude, heading: hb.lastHeading);
 
     if (!_onTrip || movedMeters < _minMoveMetersForRoute) return;
     final now = DateTime.now();
@@ -1383,12 +1379,18 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
   /// phone to stop animating still gets a correct position: on a map the
   /// position is the content, and the motion only ever existed to make the
   /// gaps between reads legible.
-  void _driveSelfTo(double latitude, double longitude) {
+  void _driveSelfTo(double latitude, double longitude, {double? heading}) {
     final reduced = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     // VehicleMotion belongs to no map package - this app has both
     // google_maps_flutter's LatLng and latlong2's in scope under the same
     // name - so the conversion is explicit and happens here.
-    _selfMotion.moveTo(MotionPoint(latitude, longitude), animate: !reduced);
+    // No interval: reads come from a GPS stream, irregularly, so
+    // VehicleMotion measures the cadence from the reads themselves.
+    _selfMotion.moveTo(
+      MotionPoint(latitude, longitude),
+      heading: heading,
+      animate: !reduced,
+    );
   }
 
   Set<Marker> get _mapMarkers {
@@ -1404,9 +1406,12 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
         Marker(
           markerId: const MarkerId('user'),
           position: at,
+          // Faces the way the rider is moving: a top-down arrow, turned about
+          // its centre, flat so it stays on the road if the map rotates.
           rotation: _selfMotion.bearing,
           flat: true,
-          icon: _deliveryGuyIcon ??
+          zIndexInt: 3,
+          icon: _selfIcon ??
               BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
           anchor: const Offset(0.5, 0.5),
           infoWindow: const InfoWindow(title: 'You'),
@@ -2966,38 +2971,42 @@ class _DeliveryHomePageState extends State<DeliveryHomePage>
       body: Stack(
         children: [
           Positioned.fill(
-            child: GoogleMap(
-              initialCameraPosition: CameraPosition(
-                target: _userPosition != null
-                    ? LatLng(_userPosition!.latitude, _userPosition!.longitude)
-                    : _defaultMapCenter,
-                zoom: _userPosition != null ? 14 : _defaultMapZoom,
+            // Only the map rebuilds as the rider's marker moves.
+            child: ListenableBuilder(
+              listenable: _selfMotion,
+              builder: (context, _) => GoogleMap(
+                initialCameraPosition: CameraPosition(
+                  target: _userPosition != null
+                      ? LatLng(_userPosition!.latitude, _userPosition!.longitude)
+                      : _defaultMapCenter,
+                  zoom: _userPosition != null ? 14 : _defaultMapZoom,
+                ),
+                onMapCreated: (controller) {
+                  _googleMapController = controller;
+                  if (_onTrip) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) _loadActiveDrivingRoute(fitCamera: true);
+                    });
+                  }
+                },
+                onCameraMoveStarted: () {
+                  _userMovedCamera = true;
+                },
+                padding: _mapUiPadding,
+                myLocationEnabled: true,
+                myLocationButtonEnabled: false,
+                zoomControlsEnabled: true,
+                scrollGesturesEnabled: true,
+                zoomGesturesEnabled: true,
+                tiltGesturesEnabled: true,
+                rotateGesturesEnabled: true,
+                mapToolbarEnabled: false,
+                markers: _mapMarkers,
+                polylines: _mapPolylines,
+                polygons: _demandOverlayOn && _heatmapAvailable
+                    ? _heatmapPolygons
+                    : const <Polygon>{},
               ),
-              onMapCreated: (controller) {
-                _googleMapController = controller;
-                if (_onTrip) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted) _loadActiveDrivingRoute(fitCamera: true);
-                  });
-                }
-              },
-              onCameraMoveStarted: () {
-                _userMovedCamera = true;
-              },
-              padding: _mapUiPadding,
-              myLocationEnabled: true,
-              myLocationButtonEnabled: false,
-              zoomControlsEnabled: true,
-              scrollGesturesEnabled: true,
-              zoomGesturesEnabled: true,
-              tiltGesturesEnabled: true,
-              rotateGesturesEnabled: true,
-              mapToolbarEnabled: false,
-              markers: _mapMarkers,
-              polylines: _mapPolylines,
-              polygons: _demandOverlayOn && _heatmapAvailable
-                  ? _heatmapPolygons
-                  : const <Polygon>{},
             ),
           ),
           Positioned(

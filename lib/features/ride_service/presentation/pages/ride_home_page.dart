@@ -10,7 +10,8 @@ import 'package:hudhud_delivery_driver/core/di/service_locator.dart';
 import 'package:hudhud_delivery_driver/core/models/available_driver_requests.dart';
 import 'package:hudhud_delivery_driver/core/utils/app_currency.dart';
 import 'package:hudhud_delivery_driver/core/utils/error_handler.dart';
-import 'package:hudhud_delivery_driver/core/utils/map_marker_icons.dart';
+import 'package:hudhud_delivery_driver/core/utils/heading_marker_icon.dart';
+import 'package:hudhud_delivery_driver/core/utils/vehicle_motion.dart';
 import 'package:hudhud_delivery_driver/core/routes/app_router.dart';
 import 'package:hudhud_delivery_driver/core/services/active_delivery_cache.dart';
 import 'package:hudhud_delivery_driver/core/services/api_service.dart';
@@ -31,7 +32,8 @@ class RideHomePage extends StatefulWidget {
   State<RideHomePage> createState() => _RideHomePageState();
 }
 
-class _RideHomePageState extends State<RideHomePage> {
+class _RideHomePageState extends State<RideHomePage>
+    with SingleTickerProviderStateMixin {
   bool _isOnline = false;
   bool _canWork = true;
   bool _isUpdatingAvailability = false;
@@ -56,12 +58,19 @@ class _RideHomePageState extends State<RideHomePage> {
 
   static const Duration _activeRideCheckInterval = Duration(seconds: 30);
   Timer? _activeRideCheckTimer;
-  BitmapDescriptor? _deliveryGuyIcon;
+  /// Walks the rider's own marker between position reads and turns it to
+  /// face the way they are riding. See VehicleMotion.
+  late final VehicleMotion _selfMotion;
+
+  /// Drawn from above, pointing north, so rotating it by the bearing points
+  /// it along the road. See HeadingMarkerIcon.
+  BitmapDescriptor? _selfIcon;
 
   @override
   void initState() {
     super.initState();
-    _loadDeliveryGuyMarker();
+    _selfMotion = VehicleMotion(vsync: this);
+    _loadSelfMarker();
     _loadWorkPermission();
     _loadDriverProfile();
     _requestAndUseLocation();
@@ -69,13 +78,21 @@ class _RideHomePageState extends State<RideHomePage> {
     getIt<DriverLocationHeartbeat>().addListener(_onHeartbeat);
   }
 
-  Future<void> _loadDeliveryGuyMarker() async {
-    final dpr = WidgetsBinding.instance.platformDispatcher.views.isNotEmpty
-        ? WidgetsBinding.instance.platformDispatcher.views.first.devicePixelRatio
-        : 2.0;
-    final icon = await MapMarkerIcons.deliveryGuy(devicePixelRatio: dpr);
+  Future<void> _loadSelfMarker() async {
+    final icon = await HeadingMarkerIcon.load();
     if (!mounted) return;
-    setState(() => _deliveryGuyIcon = icon);
+    setState(() => _selfIcon = icon);
+  }
+
+  /// Hand a new position read to the rider's own marker. Reduced motion:
+  /// the true position, with no travel between reads.
+  void _driveSelfTo(double latitude, double longitude, {double? heading}) {
+    final reduced = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    _selfMotion.moveTo(
+      MotionPoint(latitude, longitude),
+      heading: heading,
+      animate: !reduced,
+    );
   }
 
   @override
@@ -83,6 +100,7 @@ class _RideHomePageState extends State<RideHomePage> {
     getIt<NotificationService>().homeRefreshTick.removeListener(_onPushRefresh);
     getIt<DriverLocationHeartbeat>().removeListener(_onHeartbeat);
     _activeRideCheckTimer?.cancel();
+    _selfMotion.dispose();
     super.dispose();
   }
 
@@ -105,9 +123,11 @@ class _RideHomePageState extends State<RideHomePage> {
 
   void _onHeartbeat() {
     if (!mounted) return;
-    final pos = getIt<DriverLocationHeartbeat>().lastLatLng;
+    final hb = getIt<DriverLocationHeartbeat>();
+    final pos = hb.lastLatLng;
     if (pos != null) {
       setState(() => _userPosition = pos);
+      _driveSelfTo(pos.latitude, pos.longitude, heading: hb.lastHeading);
     }
   }
 
@@ -138,6 +158,7 @@ class _RideHomePageState extends State<RideHomePage> {
     if (!mounted) return;
     if (position != null) {
       setState(() => _userPosition = position);
+      _driveSelfTo(position.latitude, position.longitude);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _googleMapController?.animateCamera(
           CameraUpdate.newLatLngZoom(
@@ -503,29 +524,41 @@ class _RideHomePageState extends State<RideHomePage> {
           Expanded(
             child: Stack(
               children: [
-                GoogleMap(
-                  initialCameraPosition: CameraPosition(
-                    target: _userPosition != null
-                        ? LatLng(_userPosition!.latitude, _userPosition!.longitude)
-                        : const LatLng(0, 0),
-                    zoom: 14,
+                // Only the map rebuilds as the rider's marker moves.
+                ListenableBuilder(
+                  listenable: _selfMotion,
+                  builder: (context, _) => GoogleMap(
+                    initialCameraPosition: CameraPosition(
+                      target: _userPosition != null
+                          ? LatLng(_userPosition!.latitude, _userPosition!.longitude)
+                          : const LatLng(0, 0),
+                      zoom: 14,
+                    ),
+                    onMapCreated: (controller) => _googleMapController = controller,
+                    myLocationEnabled: true,
+                    myLocationButtonEnabled: true,
+                    markers: _userPosition != null
+                        ? {
+                            Marker(
+                              markerId: const MarkerId('user'),
+                              // The ANIMATED position, facing the way the
+                              // rider is moving. See VehicleMotion.
+                              position: _selfMotion.position != null
+                                  ? LatLng(_selfMotion.position!.latitude,
+                                      _selfMotion.position!.longitude)
+                                  : LatLng(_userPosition!.latitude,
+                                      _userPosition!.longitude),
+                              rotation: _selfMotion.bearing,
+                              flat: true,
+                              icon: _selfIcon ??
+                                  BitmapDescriptor.defaultMarkerWithHue(
+                                    BitmapDescriptor.hueOrange,
+                                  ),
+                              anchor: const Offset(0.5, 0.5),
+                            ),
+                          }
+                        : {},
                   ),
-                  onMapCreated: (controller) => _googleMapController = controller,
-                  myLocationEnabled: true,
-                  myLocationButtonEnabled: true,
-                  markers: _userPosition != null
-                      ? {
-                          Marker(
-                            markerId: const MarkerId('user'),
-                            position: LatLng(_userPosition!.latitude, _userPosition!.longitude),
-                            icon: _deliveryGuyIcon ??
-                                BitmapDescriptor.defaultMarkerWithHue(
-                                  BitmapDescriptor.hueAzure,
-                                ),
-                            anchor: const Offset(0.5, 0.5),
-                          ),
-                        }
-                      : {},
                 ),
                 if (_hasActiveRide && (_rideStatus == 'accepted' || _rideStatus == 'en_route' || _rideStatus == 'arrived'))
                   Positioned(

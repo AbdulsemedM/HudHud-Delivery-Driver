@@ -42,6 +42,13 @@ class DriverLocationHeartbeat extends ChangeNotifier {
     return DateTime.now().difference(at) > staleAfter;
   }
 
+  /// The device's heading at the last read, degrees clockwise from north,
+  /// or null when the device did not give one.
+  double? get lastHeading {
+    final heading = _lastDetails?['heading'];
+    return heading is num && heading >= 0 ? heading.toDouble() : null;
+  }
+
   LatLng? get lastLatLng {
     final details = _lastDetails;
     if (details == null) return null;
