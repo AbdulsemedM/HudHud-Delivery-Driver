@@ -29,6 +29,12 @@ class LocationService {
 
   static const int distanceFilterMeters = 30;
 
+  /// On a job the customer is watching the marker. At 30 m a motorbike's
+  /// points are far enough apart that the straight line between them cuts
+  /// across blocks; 10 m keeps the drawn path on the road it is following.
+  static const int activeJobDistanceFilterMeters = 10;
+  static const Duration activeJobInterval = Duration(seconds: 4);
+
   static const String _bgDisclosureDeclinedKey =
       'bg_location_disclosure_declined';
   static const String _bgDisclosureAttemptedKey =
@@ -316,11 +322,14 @@ class LocationService {
   LocationSettings streamSettings({required bool highAccuracy}) {
     final accuracy =
         highAccuracy ? LocationAccuracy.best : LocationAccuracy.medium;
+    final distanceFilter =
+        highAccuracy ? activeJobDistanceFilterMeters : distanceFilterMeters;
     if (Platform.isAndroid) {
       return AndroidSettings(
         accuracy: accuracy,
-        distanceFilter: distanceFilterMeters,
-        intervalDuration: const Duration(seconds: 8),
+        distanceFilter: distanceFilter,
+        intervalDuration:
+            highAccuracy ? activeJobInterval : const Duration(seconds: 8),
         foregroundNotificationConfig: const ForegroundNotificationConfig(
           notificationTitle: 'HudHud Driver',
           notificationText:
@@ -335,7 +344,7 @@ class LocationService {
       return AppleSettings(
         accuracy: accuracy,
         activityType: ActivityType.automotiveNavigation,
-        distanceFilter: distanceFilterMeters,
+        distanceFilter: distanceFilter,
         pauseLocationUpdatesAutomatically: false,
         showBackgroundLocationIndicator: true,
         allowBackgroundLocationUpdates: true,
@@ -343,7 +352,7 @@ class LocationService {
     }
     return LocationSettings(
       accuracy: accuracy,
-      distanceFilter: distanceFilterMeters,
+      distanceFilter: distanceFilter,
     );
   }
 

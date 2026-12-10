@@ -27,6 +27,7 @@ class DriverLocationHeartbeat extends ChangeNotifier {
   bool _posting = false;
   DateTime? _lastSuccessfulPostAt;
   DateTime? _lastAttemptAt;
+  DateTime? _lastStreamFixAt;
   Map<String, dynamic>? _lastDetails;
 
   bool get isRunning => _running;
@@ -68,6 +69,16 @@ class DriverLocationHeartbeat extends ChangeNotifier {
     await _restartStream();
     _fallbackTimer?.cancel();
     _fallbackTimer = Timer.periodic(fallbackInterval, (_) {
+      // Only when the stream has gone quiet. A one-shot read is often the
+      // phone's first quick answer - a Wi-Fi or cell estimate tens to
+      // hundreds of metres off - and posting it between real GPS fixes made
+      // the rider zig-zag across streets on the customer's map (delivery
+      // 449: median accuracy 64 m).
+      final lastStreamFix = _lastStreamFixAt;
+      if (lastStreamFix != null &&
+          DateTime.now().difference(lastStreamFix) < fallbackInterval) {
+        return;
+      }
       unawaited(_postCurrent());
     });
     await _postCurrent();
@@ -95,6 +106,7 @@ class DriverLocationHeartbeat extends ChangeNotifier {
     try {
       _streamSub = _location.positionStream(highAccuracy: _highAccuracy).listen(
         (position) {
+          _lastStreamFixAt = DateTime.now();
           unawaited(_postDetails(_location.detailsFromPosition(position)));
         },
         onError: (_) {
